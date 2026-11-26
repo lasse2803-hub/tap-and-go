@@ -88,7 +88,8 @@ the entry shape.
 |---|---|
 | Red Aggro | ✅ 12/12 cards — `test/engine.redaggro.test.js` |
 | White Knight | ✅ 13/13 cards — `test/engine.whiteknight.test.js` |
-| other 13 decks | backlog (see `npm run sim`) |
+| Black Devotion | ✅ 14/14 cards — `test/engine.blackdevotion.test.js` |
+| other 12 decks | backlog (see `npm run sim`) |
 
 Engine machinery added for Red Aggro (reused by every later deck):
 triggered abilities on the stack (APNAP order, targets chosen when put on the stack,
@@ -110,6 +111,16 @@ lifelink is one event), leaves-the-battlefield triggers with linked information,
 sacrifice and remove-counters costs, Clue tokens (token abilities), "for as long as"
 restrictions (can't attack/block), training, battle cry, "at the beginning of combat",
 and object identity (a permanent that leaves and returns is a new object).
+
+Added for Black Devotion: "dies" triggers using last known information (incl. abilities
+granted by effects), undying, damage triggers ("whenever a source deals damage to this
+creature"), blitz (alternative cost with a life payment, castable from the graveyard;
+haste, dies → draw, sacrificed at the beginning of the next end step), delayed triggers
+at the next end step, revolt ("a permanent left the battlefield under your control this
+turn"), choosing cards during resolution (`chooseCards`, min..max — Thoughtseize,
+sacrifice choices, reanimation), "up to two" targets enumerated as unordered sets,
+player and opponent targets, and {T}-cost abilities whose source can't also pay mana
+for them.
 
 ### Known simplifications
 

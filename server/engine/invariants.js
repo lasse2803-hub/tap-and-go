@@ -66,8 +66,9 @@ function checkInvariants(s) {
       if (s.step !== 'mulligan' && !G.STEPS.includes(s.step)) v.push(`invalid step ${s.step}`);
       if (pend.kind === 'priority' && s.priority !== pend.player) v.push('priority holder mismatch');
       if (pend.kind === 'priority' && s.triggerQueue.length) v.push('priority given while triggers wait to go on the stack');
-      if (s.suspended && pend.kind !== 'scry' && pend.kind !== 'choice') v.push(`resolution suspended but pending is ${pend.kind}`);
-      if ((pend.kind === 'scry' || pend.kind === 'choice') && !s.suspended) v.push(`${pend.kind} decision outside a resolution`);
+      const RESOLUTION_DECISIONS = ['scry', 'choice', 'chooseCards'];
+      if (s.suspended && !RESOLUTION_DECISIONS.includes(pend.kind)) v.push(`resolution suspended but pending is ${pend.kind}`);
+      if (RESOLUTION_DECISIONS.includes(pend.kind) && !s.suspended) v.push(`${pend.kind} decision outside a resolution`);
       if (G.legalActions(s).length === 0) v.push(`deadlock: no legal actions for ${pend.kind}`);
     }
     // 4. At priority, state-based actions must already be applied.

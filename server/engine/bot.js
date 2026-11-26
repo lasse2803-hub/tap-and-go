@@ -53,6 +53,10 @@ function chaos(s, actions, rng) {
       const k = R.int(rng, cards.length + 1);
       return { type: 'scry', player: a.player, top: cards.slice(0, k), bottom: cards.slice(k) };
     }
+    case 'chooseCards': {
+      const n = a.min + R.int(rng, a.max - a.min + 1);
+      return { type: 'chooseCards', player: a.player, cardIds: randomSubset(rng, a.options, n) };
+    }
     default: throw new Error(`chaos: unknown template ${a.type}`);
   }
 }
@@ -119,6 +123,18 @@ function sensible(s, actions, rng) {
       };
       return { type: 'scry', player: p, top: first.cards.filter(keep), bottom: first.cards.filter(id => !keep(id)) };
     }
+    case 'chooseCards': {
+      // Value: tokens and lands are cheap to lose; otherwise mana value.
+      const value = (id) => {
+        const c = cardIn(s, id);
+        if (c.token) return 0;
+        const ch = db.char(c.name);
+        return ch.is('Land') ? 0.5 : ch.cmc + 1;
+      };
+      const best = first.pick !== 'worst';
+      const sorted = first.options.slice().sort((x, y) => (best ? value(y) - value(x) : value(x) - value(y)));
+      return { type: 'chooseCards', player: p, cardIds: sorted.slice(0, best ? first.max : first.min) };
+    }
     default: break;
   }
 
@@ -133,7 +149,7 @@ function sensible(s, actions, rng) {
       const cmc = (a) => db.char(cardIn(s, a.cardId).name).cmc;
       const best = Math.max(...sane.map(cmc));
       const top = sane.filter(a => cmc(a) === best);
-      const cheap = top.filter(a => a.alt); // e.g. spectacle: same spell, less mana
+      const cheap = top.filter(a => a.alt === 'spectacle'); // same spell, less mana
       return R.pick(rng, cheap.length ? cheap : top);
     }
     // Instant-speed play outside own main phase, now and then (exercises the stack).

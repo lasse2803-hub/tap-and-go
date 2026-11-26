@@ -27,12 +27,18 @@
  *
  * Trigger events: cast {player, cardId, noncreature} · etb {cardId} · attacks {attackerId}
  * · attackWith {player, count} · becomesTarget {targetId, bySpell, spellController}
- * · beginCombat {player} · gainLife {player, amount} · ltb (the card's own, ev.linked).
+ * · beginCombat {player} · gainLife {player, amount} · damaged {targetId, sourceId,
+ * sourceController, amount, combat} · dies {cardId, controller} · ltb / dies with
+ * self: true (the card's own; ev.lki = last known counters/controller, ev.linked).
+ * Decisions during resolution: fx.scry, fx.ask (choice), fx.chooseCards (min..max).
  */
 const RAGAVAN = { name: 'Ragavan', types: ['Creature'], subtypes: ['Monkey'], supertypes: ['Legendary'], power: 2, toughness: 1, colors: ['R'] };
 const GOBLIN = { name: 'Goblin', types: ['Creature'], subtypes: ['Goblin'], power: 1, toughness: 1, colors: ['R'] };
 const HUMAN = { name: 'Human', types: ['Creature'], subtypes: ['Human'], power: 1, toughness: 1, colors: ['W'] };
 const SAMURAI = { name: 'Samurai', types: ['Creature'], subtypes: ['Samurai'], power: 2, toughness: 2, keywords: ['Vigilance'], colors: ['W'] };
+// Reused spec objects: repeating the same object = "up to N" (unordered) targets.
+const GRAVEYARD_CARD = { upTo: true, card: () => true };
+const UP_TO_CREATURE = { upTo: true, perm: (s, c, ctrl, src, h) => h.isType(c, 'Creature') };
 
 module.exports = {
   // ─── Red Aggro ──────────────────────────────────────────────────────────────
@@ -337,6 +343,158 @@ module.exports = {
       animate: {
         kind: 'activated', cost: '{1}',
         resolve: (fx, ctx) => fx.addMod(ctx.sourceId, { types: ['Creature'], setPT: [2, 2], allCreatureTypes: true }),
+      },
+    },
+  },
+
+  // ─── Black Devotion ─────────────────────────────────────────────────────────
+  // Gifted Aetherborn, Vampire Nighthawk: keywords only. Hero's Downfall, Vraska's
+  // Contempt: M1 proof set.
+
+  // "Tymaret's toughness is equal to your devotion to black. / {1}{B}: Exile up to two
+  //  target cards from graveyards. You gain 1 life for each creature card exiled this way."
+  'Tymaret, Chosen from Death': {
+    complete: true,
+    static: { toughness: (s, card, h) => h.devotion(card.controller, 'B') },
+    abilities: {
+      exile: {
+        kind: 'activated', cost: '{1}{B}', targets: [GRAVEYARD_CARD, GRAVEYARD_CARD],
+        resolve: (fx, ctx) => {
+          let creatures = 0;
+          for (const t of ctx.targets) {
+            if (!t) continue;
+            const c = fx.exileFromGraveyard(t.id);
+            if (c && fx.isCardType(c, 'Creature')) creatures++;
+          }
+          fx.gainLife(ctx.controller, creatures);
+        },
+      },
+    },
+  },
+
+  // "This creature enters tapped. / When this creature enters, target opponent loses 2
+  //  life. / Undying"  (undying is an engine keyword)
+  "Geralf's Messenger": {
+    complete: true,
+    static: { etbTapped: () => true },
+    abilities: {
+      drain: {
+        kind: 'trigger', on: 'etb', match: (s, ev, c) => ev.cardId === c.id, targets: ['opponent'],
+        resolve: (fx, ctx) => fx.loseLife(ctx.targets[0].player, 2),
+      },
+    },
+  },
+
+  // "Trample / Whenever a source deals damage to this creature, that source's controller
+  //  sacrifices that many permanents of their choice."
+  'Phyrexian Obliterator': {
+    complete: true,
+    abilities: {
+      punish: {
+        kind: 'trigger', on: 'damaged', match: (s, ev, c) => ev.targetId === c.id && ev.sourceController !== null,
+        resolve: (fx, ctx) => {
+          const p = ctx.ev.sourceController, n = ctx.ev.amount;
+          const perms = fx.state.battlefield.filter(c => c.controller === p).map(c => c.id);
+          if (perms.length <= n) { for (const id of perms) fx.sacrifice(id); return; }
+          fx.chooseCards(p, perms, { min: n, max: n, cont: 'onChoose', pick: 'worst', prompt: `Sacrifice ${n} permanent(s)` });
+        },
+        onChoose: (fx, ctx, ids) => { for (const id of ids) fx.sacrifice(id); },
+      },
+    },
+  },
+
+  // "Blitz—{2}{B}{B}, Pay 2 life. / You may cast this card from your graveyard using its
+  //  blitz ability."  (Blitz itself — haste, dies → draw, sacrifice at the next end step —
+  //  is engine-level.)
+  'Tenacious Underdog': {
+    complete: true,
+    altCosts: [{ kind: 'blitz', cost: '{2}{B}{B}', life: 2, zones: ['hand', 'graveyard'] }],
+  },
+
+  // "When this creature enters, each opponent loses X life, where X is your devotion to
+  //  black. You gain life equal to the life lost this way."
+  'Gray Merchant of Asphodel': {
+    complete: true,
+    abilities: {
+      drain: {
+        kind: 'trigger', on: 'etb', match: (s, ev, c) => ev.cardId === c.id,
+        resolve: (fx, ctx) => {
+          const x = fx.devotion(ctx.controller, 'B');
+          if (x <= 0) return;
+          fx.loseLife(fx.opponentOf(ctx.controller), x);
+          fx.gainLife(ctx.controller, x);
+        },
+      },
+    },
+  },
+
+  // "Target player reveals their hand. You choose a nonland card from it. That player
+  //  discards that card. You lose 2 life."
+  Thoughtseize: {
+    complete: true,
+    spell: {
+      targets: ['player'],
+      resolve: (fx, ctx) => {
+        const p = ctx.targets[0].player;
+        const options = fx.hand(p).filter(c => !fx.isCardType(c, 'Land')).map(c => c.id);
+        if (!options.length) { fx.loseLife(ctx.controller, 2); return; }
+        fx.chooseCards(ctx.controller, options, { min: 1, max: 1, cont: 'onChoose', pick: 'best', prompt: 'Choose a nonland card to discard', data: { player: p } });
+      },
+      onChoose: (fx, ctx, ids) => { fx.discard(ctx.data.player, ids[0]); fx.loseLife(ctx.controller, 2); },
+    },
+  },
+
+  // "Destroy target creature if it has mana value 2 or less. / Revolt — Destroy that
+  //  creature if it has mana value 4 or less instead if a permanent left the battlefield
+  //  under your control this turn."
+  'Fatal Push': {
+    complete: true,
+    spell: {
+      targets: ['creature'],
+      resolve: (fx, ctx) => {
+        const t = fx.find(ctx.targets[0].id);
+        const limit = fx.state.players[ctx.controller].permanentLeftThisTurn ? 4 : 2;
+        if (fx.mv(t) <= limit) fx.destroy(t.id);
+      },
+    },
+  },
+
+  // "+1: Target player loses 2 life. / −1: Return target creature card from your graveyard
+  //  to your hand. / −7: Destroy up to two target creatures. Put up to two creature cards
+  //  from graveyards onto the battlefield under your control."
+  'Liliana, the Necromancer': {
+    complete: true,
+    abilities: {
+      drain: { kind: 'activated', loyalty: +1, targets: ['player'], resolve: (fx, ctx) => fx.loseLife(ctx.targets[0].player, 2) },
+      raise: {
+        kind: 'activated', loyalty: -1, beneficial: true,
+        targets: [{ card: (s, c, ctrl, src, h) => c.owner === ctrl && h.isCardType(c, 'Creature') }],
+        resolve: (fx, ctx) => fx.graveyardToHand(ctx.targets[0].id),
+      },
+      ultimate: {
+        kind: 'activated', loyalty: -7, targets: [UP_TO_CREATURE, UP_TO_CREATURE],
+        resolve: (fx, ctx) => {
+          for (const t of ctx.targets) if (t) fx.destroy(t.id);
+          const options = fx.graveyardCards(c => fx.isCardType(c, 'Creature')).map(c => c.id);
+          if (options.length) fx.chooseCards(ctx.controller, options, { min: 0, max: 2, cont: 'onChoose', pick: 'best', prompt: 'Put up to two creature cards onto the battlefield' });
+        },
+        onChoose: (fx, ctx, ids) => { for (const id of ids) fx.graveyardToBattlefield(id, { controller: ctx.controller }); },
+      },
+    },
+  },
+
+  // "This land enters tapped unless you control a Swamp. / {T}: Add {B}. / {1}{B}{B}, {T}:
+  //  Draw a card, then you lose life equal to the number of cards in your hand."
+  'Castle Locthwain': {
+    complete: true,
+    static: {
+      etbTapped: (s, card, controller, h) => !s.battlefield.some(c => c.controller === controller && c.id !== card.id
+        && h.isType(c, 'Land') && h.subtypes(c).includes('Swamp')),
+    },
+    abilities: {
+      draw: {
+        kind: 'activated', cost: '{1}{B}{B}', tap: true,
+        resolve: (fx, ctx) => { fx.draw(ctx.controller, 1); fx.loseLife(ctx.controller, fx.hand(ctx.controller).length); },
       },
     },
   },

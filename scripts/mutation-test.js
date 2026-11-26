@@ -17,7 +17,7 @@ const { execSync } = require('child_process');
 const ROOT = path.join(__dirname, '..');
 const GAME = path.join(ROOT, 'server/engine/game.js');
 const CARDS = path.join(ROOT, 'server/engine/cards/index.js');
-const TESTS = 'node --test test/engine.test.js test/engine.redaggro.test.js test/engine.whiteknight.test.js';
+const TESTS = 'node --test test/engine.test.js test/engine.redaggro.test.js test/engine.whiteknight.test.js test/engine.blackdevotion.test.js';
 
 const MUTATIONS = [
   // ── Core rules (M1) ──
@@ -42,7 +42,7 @@ const MUTATIONS = [
   [GAME, "can't block ignored", "&& !staticOf(c).cantBlock && !restricted(s, c, 'cantBlock'));", "&& !restricted(s, c, 'cantBlock'));"],
   [GAME, "becomes-target event never emitted", "for (const t of targets) if (t && t.kind === 'perm') emit(", "for (const t of []) if (t && t.kind === 'perm') emit("],
   [GAME, 'scry bottom puts cards on top', 'lib.push(...bottom.map(byId));', 'lib.unshift(...bottom.map(byId));'],
-  [GAME, '"this turn" life loss never resets', 'for (const P of s.players) P.lostLifeThisTurn = false;', ''],
+  [GAME, '"this turn" life loss never resets', 'for (const P of s.players) { P.lostLifeThisTurn = false; P.permanentLeftThisTurn = false; }', 'for (const P of s.players) { P.permanentLeftThisTurn = false; }'],
   [GAME, 'trigger targets auto-picked, never asked', 'if (combos.length > 1) {', 'if (false) {'],
   // ── M2 machinery for White Knight ──
   [GAME, 'Thalia tax ignored', 'if (st.spellCostDelta) n += st.spellCostDelta(', 'if (false) n += st.spellCostDelta('],
@@ -50,7 +50,7 @@ const MUTATIONS = [
   [GAME, 'loyalty usable twice per turn', 'if (c.loyaltyUsedTurn === s.turn) return false;', ''],
   [GAME, 'Emperor instant-speed loyalty ignored', 'const instant = st.loyaltyInstantSpeed && st.loyaltyInstantSpeed(s, c);', 'const instant = false;'],
   [GAME, '"until it leaves" exile never returns', 'for (const rid of returning) {', 'for (const rid of []) {'],
-  [GAME, 'leaves-the-battlefield triggers never fire', "if (a.kind !== 'trigger' || a.on !== 'ltb') continue;", 'continue;'],
+  [GAME, 'leaves-the-battlefield triggers never fire', "(a.on === 'ltb' || (died && a.on === 'dies' && a.self))", "((died && a.on === 'dies' && a.self))"],
   [GAME, '"up to one" cannot choose nothing', 'const opts = normSpec(e).upTo ? [null, ...ts] : ts;', 'const opts = ts;'],
   [GAME, "can't-attack restrictions ignored", 'const restricted = (s, c, flag) => modsOf(c).some(m => m[flag] && modActive(s, c, m));', 'const restricted = () => false;'],
   [GAME, '"for as long as" never ends', 'return !!src && src.controller === c.controller;', 'return true;'],
@@ -58,7 +58,29 @@ const MUTATIONS = [
   [GAME, 'battle cry pumps itself', 'if (a.id !== ctx.sourceId) fx.pump(a.id, 1, 0);', 'fx.pump(a.id, 1, 0);'],
   [GAME, 'counter-removal cost not paid', 'if (a.removeCounters) for (const id of action.removeFrom) find(s, id).counters[a.removeCounters.type] -= 1;', ''],
   [GAME, 'sacrifice cost not paid', "if (a.sacrifice) leaveBattlefield(s, c.id, 'graveyard');", ''],
+  // ── M2 machinery for Black Devotion ──
+  [GAME, 'undying ignores +1/+1 counters', "if (hasKw(card, 'undying') && !(card.counters['+1/+1'] > 0)) selfKeys.push('#undying');", "if (hasKw(card, 'undying')) selfKeys.push('#undying');"],
+  [GAME, 'granted dies triggers never fire', "for (const m of modsOf(card)) for (const g of m.grant || []) if (lookup(g).on === 'dies' && lookup(g).self) selfKeys.push(g);", ''],
+  [GAME, 'revolt never set', 's.players[card.controller].permanentLeftThisTurn = true; // revolt', ''],
+  [GAME, 'revolt never resets', 'for (const P of s.players) { P.lostLifeThisTurn = false; P.permanentLeftThisTurn = false; }', 'for (const P of s.players) { P.lostLifeThisTurn = false; }'],
+  [GAME, 'damage triggers never fire', "emit(s, { type: 'damaged',", "if (false) emit(s, { type: 'damaged',"],
+  [GAME, 'blitz sacrifice never scheduled', "addDelayed(s, 'end', '#blitzSacrifice',", "if (false) addDelayed(s, 'end', '#blitzSacrifice',"],
+  [GAME, 'blitz gives no haste', "{ mods: [{ keywords: ['haste'], grant: ['#blitzDraw'] }] }", "{ mods: [{ grant: ['#blitzDraw'] }] }"],
+  [GAME, '"pay N life" costs not paid', 'loseLife(s, p, pay.life + f.life);', 'loseLife(s, p, pay.life);'],
+  [GAME, 'graveyard cards castable normally', 'const alts = src.altOnly ? [] : [null];', 'const alts = [null];'],
+  [GAME, '{T}-cost source pays mana for itself', 'if (strict) return solvePayment(cost, manaSources(s, p, avoidId), s.players[p].life);', ''],
+  [GAME, '"up to two" counted as ordered pairs', 'if (group && last && t && pos(t) < pos(last)) return false;', ''],
+  [GAME, 'choose-cards minimum not enforced', 'if (ids.length < pend.min || ids.length > pend.max) fail(', 'if (ids.length > pend.max) fail('],
+  [GAME, '"target opponent" allows yourself', 'opponent: { players: (p, controller) => p !== controller },', 'opponent: { players: true },'],
   // ── Card implementations ──
+  [CARDS, 'Gray Merchant: no life gain', 'fx.loseLife(fx.opponentOf(ctx.controller), x);\n          fx.gainLife(ctx.controller, x);', 'fx.loseLife(fx.opponentOf(ctx.controller), x);'],
+  [CARDS, 'Thoughtseize may take lands', ".filter(c => !fx.isCardType(c, 'Land')).map(c => c.id);", '.map(c => c.id);'],
+  [CARDS, 'Fatal Push revolt does nothing', 'permanentLeftThisTurn ? 4 : 2;', 'permanentLeftThisTurn ? 2 : 2;'],
+  [CARDS, 'Tymaret gains life for any card', "if (c && fx.isCardType(c, 'Creature')) creatures++;", 'if (c) creatures++;'],
+  [CARDS, 'Obliterator punishes the wrong player', 'const p = ctx.ev.sourceController, n = ctx.ev.amount;', 'const p = ctx.controller, n = ctx.ev.amount;'],
+  [CARDS, 'Liliana −7 only your graveyard', "fx.graveyardCards(c => fx.isCardType(c, 'Creature')).map(c => c.id);", "fx.graveyardCards(c => fx.isCardType(c, 'Creature') && c.owner === ctx.controller).map(c => c.id);"],
+  [CARDS, 'Castle: life loss before the draw', 'resolve: (fx, ctx) => { fx.draw(ctx.controller, 1); fx.loseLife(ctx.controller, fx.hand(ctx.controller).length); },', 'resolve: (fx, ctx) => { fx.loseLife(ctx.controller, fx.hand(ctx.controller).length); fx.draw(ctx.controller, 1); },'],
+  // ── Card implementations (earlier decks) ──
   [CARDS, 'Phoenix Chick returns on 2 attackers', 'ev.player === c.owner && ev.count >= 3', 'ev.player === c.owner && ev.count >= 2'],
   [CARDS, 'Soul-Scar also replaces combat damage', 'if (ev.combat || ev.asCounters ||', 'if (ev.asCounters ||'],
   [CARDS, 'Heliod creature at devotion 4', "h.devotion(card.controller, 'W') < 5", "h.devotion(card.controller, 'W') < 4"],
