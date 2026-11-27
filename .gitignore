@@ -7,3 +7,7 @@ sounds/Free Fantasy SFX Pack By TomMusic/
 sounds/*.zip
 sounds/270413__littlerobotsoundfactory__footstep_dirt_02.wav
 .DS_Store
+
+# rules-engine mutation testing
+.mutation-backup/
+mutation-report.txt

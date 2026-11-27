@@ -17,7 +17,9 @@ const { execSync } = require('child_process');
 const ROOT = path.join(__dirname, '..');
 const GAME = path.join(ROOT, 'server/engine/game.js');
 const CARDS = path.join(ROOT, 'server/engine/cards/index.js');
-const TESTS = 'node --test test/engine.test.js test/engine.redaggro.test.js test/engine.whiteknight.test.js test/engine.blackdevotion.test.js';
+const MANA = path.join(ROOT, 'server/engine/mana.js');
+const CARDDB = path.join(ROOT, 'server/engine/cardDb.js');
+const TESTS = 'node --test test/engine.test.js test/engine.redaggro.test.js test/engine.whiteknight.test.js test/engine.blackdevotion.test.js test/engine.monogreen.test.js';
 
 const MUTATIONS = [
   // ── Core rules (M1) ──
@@ -43,7 +45,7 @@ const MUTATIONS = [
   [GAME, "becomes-target event never emitted", "for (const t of targets) if (t && t.kind === 'perm') emit(", "for (const t of []) if (t && t.kind === 'perm') emit("],
   [GAME, 'scry bottom puts cards on top', 'lib.push(...bottom.map(byId));', 'lib.unshift(...bottom.map(byId));'],
   [GAME, '"this turn" life loss never resets', 'for (const P of s.players) { P.lostLifeThisTurn = false; P.permanentLeftThisTurn = false; }', 'for (const P of s.players) { P.permanentLeftThisTurn = false; }'],
-  [GAME, 'trigger targets auto-picked, never asked', 'if (combos.length > 1) {', 'if (false) {'],
+  [GAME, "trigger targets auto-picked, never asked", "if (choices.length > 1) {", "if (false) {"],
   // ── M2 machinery for White Knight ──
   [GAME, 'Thalia tax ignored', 'if (st.spellCostDelta) n += st.spellCostDelta(', 'if (false) n += st.spellCostDelta('],
   [GAME, 'simultaneous lifelink = separate events', 'if (opts.gains) opts.gains[source.controller] += ev.n; else gainLife(s, source.controller, ev.n);', 'gainLife(s, source.controller, ev.n);'],
@@ -65,10 +67,10 @@ const MUTATIONS = [
   [GAME, 'revolt never resets', 'for (const P of s.players) { P.lostLifeThisTurn = false; P.permanentLeftThisTurn = false; }', 'for (const P of s.players) { P.lostLifeThisTurn = false; }'],
   [GAME, 'damage triggers never fire', "emit(s, { type: 'damaged',", "if (false) emit(s, { type: 'damaged',"],
   [GAME, 'blitz sacrifice never scheduled', "addDelayed(s, 'end', '#blitzSacrifice',", "if (false) addDelayed(s, 'end', '#blitzSacrifice',"],
-  [GAME, 'blitz gives no haste', "{ mods: [{ keywords: ['haste'], grant: ['#blitzDraw'] }] }", "{ mods: [{ grant: ['#blitzDraw'] }] }"],
-  [GAME, '"pay N life" costs not paid', 'loseLife(s, p, pay.life + f.life);', 'loseLife(s, p, pay.life);'],
+  [GAME, "blitz gives no haste", "opts.mods = [{ keywords: ['haste'], grant: ['#blitzDraw'] }];", "opts.mods = [{ grant: ['#blitzDraw'] }];"],
+  [GAME, "\"pay N life\" costs not paid", "loseLife(s, p, f.life); // \"pay N life\" in an alternative cost (blitz)", ""],
   [GAME, 'graveyard cards castable normally', 'const alts = src.altOnly ? [] : [null];', 'const alts = [null];'],
-  [GAME, '{T}-cost source pays mana for itself', 'if (strict) return solvePayment(cost, manaSources(s, p, avoidId), s.players[p].life);', ''],
+  [GAME, "{T}-cost source pays mana for itself", "if (strict) return solvePayment(cost, manaSources(s, p, avoidId), P.life, P.pool);", ""],
   [GAME, '"up to two" counted as ordered pairs', 'if (group && last && t && pos(t) < pos(last)) return false;', ''],
   [GAME, 'choose-cards minimum not enforced', 'if (ids.length < pend.min || ids.length > pend.max) fail(', 'if (ids.length > pend.max) fail('],
   [GAME, '"target opponent" allows yourself', 'opponent: { players: (p, controller) => p !== controller },', 'opponent: { players: true },'],
@@ -80,6 +82,41 @@ const MUTATIONS = [
   [CARDS, 'Obliterator punishes the wrong player', 'const p = ctx.ev.sourceController, n = ctx.ev.amount;', 'const p = ctx.controller, n = ctx.ev.amount;'],
   [CARDS, 'Liliana −7 only your graveyard', "fx.graveyardCards(c => fx.isCardType(c, 'Creature')).map(c => c.id);", "fx.graveyardCards(c => fx.isCardType(c, 'Creature') && c.owner === ctx.controller).map(c => c.id);"],
   [CARDS, 'Castle: life loss before the draw', 'resolve: (fx, ctx) => { fx.draw(ctx.controller, 1); fx.loseLife(ctx.controller, fx.hand(ctx.controller).length); },', 'resolve: (fx, ctx) => { fx.loseLife(ctx.controller, fx.hand(ctx.controller).length); fx.draw(ctx.controller, 1); },'],
+  // ── M2 machinery + cards for Mono-Green Nissa ──
+  [MANA, "floating mana ignored", "const poolLeft = { ...emptyPool(), ...(pool || {}) };", "const poolLeft = emptyPool();"],
+  [MANA, "excess mana lost", "for (const [id, used] of tapped) byId.get(id).units.forEach((u, i) => { if (!used[i]) excess[u[0]]++; });", ""],
+  [GAME, "mana pools never empty", "emptyPools(s); // mana empties at the end of each step and phase", ""],
+  [GAME, "Nissa's extra {G} missing", "for (const n of s.battlefield) if (n.controller === c.controller && staticOf(n).forestExtraMana) units.push(['G']);", ""],
+  [GAME, "Aura mana bonus ignored", "if (u && (!units || u.length > units.length)) units = u.map(x => x.slice());", ""],
+  [GAME, "Auras never fall off", "if (!host || (legal && !legal(s, c, host, helpers(s)))) { leaveBattlefield(s, c.id, 'graveyard'); changed = true; }", ""],
+  [GAME, "Aura-granted abilities missing", ", ...auraOf(s, c).flatMap(x => staticOf(x).enchantedAbilities || [])]", "]"],
+  [GAME, "\"becomes an Aura\" keeps creature type", "for (const m of modsOf(c)) if (m.setTypes) base = m.setTypes;", ""],
+  [GAME, "transformed face ignored", "return c.transformed && ch.back ? ch.back : ch;", "return ch;"],
+  [GAME, "face-specific abilities on both faces", "const abilityActive = (c, a) => (a.face === 'back') === !!(c && c.transformed);", "const abilityActive = () => true;"],
+  [GAME, "modal trigger ignores chosen mode", "const ab = item.mode !== undefined ? ab0.modes[item.mode] : ab0;", "const ab = ab0.modes ? ab0.modes[0] : ab0;"],
+  [GAME, "fight is one-sided", "applyDamage(s, B, { kind: 'perm', id: A.id }, pb);", ""],
+  [GAME, "X +1/+1 counters missing", "if (staticOf(card).entersWithXCounters && item.x) opts.counters = { '+1/+1': item.x };", ""],
+  [GAME, "compleated ignored", "if (hasKw(card, 'compleated') && item.phyrexianLife) opts.loyaltyDelta = -2 * item.phyrexianLife;", ""],
+  [GAME, "land emblem ignored", "|| (isType(c, 'Land', s) && s.players[c.controller].emblems.includes('landsIndestructible'));", "|| false;"],
+  [GAME, "cost reductions ignored", "cost.generic = Math.max(0, cost.generic + extra);", "cost.generic = cost.generic + Math.max(0, extra);"],
+  [GAME, "graveyard abilities missing", "for (const c of s.players[p].graveyard) consider(c, 'graveyard'); // e.g. eternalize", ""],
+  [GAME, "eternalize: card not exiled", "if (a.exileSelf) { P.graveyard.splice(P.graveyard.indexOf(c), 1); P.exile.push(c); } // e.g. eternalize", ""],
+  [GAME, "mana abilities produce nothing", "for (const [col, n] of Object.entries(a.produce(s, c, helpers(s), choice))) P.pool[col] += n;", ""],
+  [GAME, "loyalty −X costs nothing", "c.counters.loyalty = (c.counters.loyalty || 0) + (a.loyalty === 'X' ? -x : a.loyalty);", "c.counters.loyalty = (c.counters.loyalty || 0) + (a.loyalty === 'X' ? 0 : a.loyalty);"],
+  [CARDDB, "DFC faces share all keywords", "ch.keywords = faceKeywords(ch.keywords, ch.oracle);", ""],
+  [CARDS, "Troll returns as a creature", "mods: [{ setTypes: ['Enchantment'], subtypes: ['Aura'] }]", "mods: []"],
+  [CARDS, "Fanatic ferocious at power 5", "h.powerOf(x) >= 4)", "h.powerOf(x) >= 5)"],
+  [CARDS, "Cavalier keeps the rest in library", "for (const id of ctx.data.five) if (id !== ids[0]) fx.move(id, ['library'], 'graveyard');", ""],
+  [CARDS, "Voracious Hydra adds just one", "fx.addCounter(c.id, '+1/+1', c.counters['+1/+1'] || 0);", "fx.addCounter(c.id, '+1/+1', 1);"],
+  [CARDS, "Nissa Horror X fixed at 3", "const x = n ? (n.counters.loyalty || 0) : ((ctx.ev && ctx.ev.loyalty) || 0);", "const x = 3;"],
+  [CARDS, "Ugin −X ignores colors", "if (fx.colors(c).length > 0 && fx.mv(c) <= ctx.x) fx.exile(c.id);", "if (fx.mv(c) <= ctx.x) fx.exile(c.id);"],
+  [CARDS, "Cultivate: both lands to battlefield", "fx.move(other, ['library'], 'hand');", "fx.move(other, ['library'], 'battlefield', { tapped: true });"],
+  [CARDS, "Nykthos makes devotion + 1", "produce: (s, c, h, color) => ({ [color]: h.devotion(c.controller, color) }),", "produce: (s, c, h, color) => ({ [color]: h.devotion(c.controller, color) + 1 }),"],
+  [CARDS, "Polukranos counts token Hydras", "&& !ev.token && ev.subtypes", "&& ev.subtypes"],
+  [CARDS, "Ugin reduces every spell", "spell.player === perm.controller && spell.colors.length === 0 ? -2 : 0", "spell.player === perm.controller ? -2 : 0"],
+  [CARDDB, 'off-color check disabled', "if (colors.length && !colors.some(x => produce.has(x))) { out.push(", "if (false) { out.push("],
+  [CARDS, 'Voice −2 grows every creature', "for (const c of fx.creatures()) if (c.controller === ctx.controller) fx.addCounter(c.id, '+1/+1', 1);", "for (const c of fx.creatures()) fx.addCounter(c.id, '+1/+1', 1);"],
+  [CARDS, "Voice −7 counts everyone's lands", "const x = fx.state.battlefield.filter(c => c.controller === ctx.controller && fx.isType(c, 'Land')).length;", "const x = fx.state.battlefield.filter(c => fx.isType(c, 'Land')).length;"],
   // ── Card implementations (earlier decks) ──
   [CARDS, 'Phoenix Chick returns on 2 attackers', 'ev.player === c.owner && ev.count >= 3', 'ev.player === c.owner && ev.count >= 2'],
   [CARDS, 'Soul-Scar also replaces combat damage', 'if (ev.combat || ev.asCounters ||', 'if (ev.asCounters ||'],
@@ -90,7 +127,18 @@ const MUTATIONS = [
   [CARDS, 'Extraction Specialist reaches MV 3', "h.isCardType(c, 'Creature') && h.mv(c) <= 2", "h.isCardType(c, 'Creature') && h.mv(c) <= 3"],
 ];
 
-const originals = new Map([GAME, CARDS].map(f => [f, fs.readFileSync(f, 'utf8')]));
+// Crash safety: originals are backed up to disk before anything is mutated. If a previous
+// run was killed hard (closed session, SIGKILL) a file may still hold a mutation — the
+// backup is found here and restored before doing anything else.
+const BACKUP = path.join(ROOT, '.mutation-backup');
+const FILES = [GAME, CARDS, MANA, CARDDB];
+const backupOf = (f) => path.join(BACKUP, path.relative(ROOT, f).replace(/[\\/]/g, '__'));
+if (fs.existsSync(BACKUP)) {
+  for (const f of FILES) if (fs.existsSync(backupOf(f))) fs.writeFileSync(f, fs.readFileSync(backupOf(f), 'utf8'));
+  fs.rmSync(BACKUP, { recursive: true, force: true });
+  console.log('⚠ Restored engine files from an interrupted mutation run.');
+}
+const originals = new Map(FILES.map(f => [f, fs.readFileSync(f, 'utf8')]));
 
 // --check: only report mutations whose pattern no longer matches the code (fast).
 if (process.argv.includes('--check')) {
@@ -98,12 +146,21 @@ if (process.argv.includes('--check')) {
   console.log(stale.length ? `Stale patterns:\n  ${stale.join('\n  ')}` : `All ${MUTATIONS.length} patterns match.`);
   process.exit(stale.length ? 1 : 0);
 }
-const restore = () => { for (const [f, src] of originals) fs.writeFileSync(f, src); };
-process.on('SIGINT', () => { restore(); process.exit(130); });
+fs.mkdirSync(BACKUP, { recursive: true });
+for (const [f, src] of originals) fs.writeFileSync(backupOf(f), src);
+const restore = () => {
+  for (const [f, src] of originals) fs.writeFileSync(f, src);
+  fs.rmSync(BACKUP, { recursive: true, force: true });
+};
+for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, () => { restore(); process.exit(130); });
 
-let caught = 0, missing = 0;
+const argVal = (flag, dflt) => { const i = process.argv.indexOf(flag); return i === -1 ? dflt : parseInt(process.argv[i + 1], 10); };
+const FROM = argVal('--from', 1), TO = argVal('--to', MUTATIONS.length);
+let caught = 0, missing = 0, ran = 0;
 try {
-  for (const [file, label, from, to] of MUTATIONS) {
+  for (const [idx, [file, label, from, to]] of MUTATIONS.entries()) {
+    if (idx + 1 < FROM || idx + 1 > TO) continue;
+    ran++;
     const src = originals.get(file);
     if (!src.includes(from)) { missing++; console.log(`??       ${label.padEnd(44)} pattern not found — update it`); continue; }
     fs.writeFileSync(file, src.replace(from, to));
@@ -116,6 +173,7 @@ try {
   }
 } finally { restore(); }
 
-const total = MUTATIONS.length;
-console.log(`\n${caught}/${total} injected bugs caught${missing ? `, ${missing} pattern(s) missing` : ''}. Files restored.`);
+const total = ran;
+const range = FROM === 1 && TO >= MUTATIONS.length ? '' : ` (mutations ${FROM}–${Math.min(TO, MUTATIONS.length)} of ${MUTATIONS.length})`;
+console.log(`\n${caught}/${total} injected bugs caught${range}${missing ? `, ${missing} pattern(s) missing` : ''}. Files restored.`);
 process.exitCode = caught === total ? 0 : 1;

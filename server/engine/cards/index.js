@@ -36,6 +36,21 @@ const RAGAVAN = { name: 'Ragavan', types: ['Creature'], subtypes: ['Monkey'], su
 const GOBLIN = { name: 'Goblin', types: ['Creature'], subtypes: ['Goblin'], power: 1, toughness: 1, colors: ['R'] };
 const HUMAN = { name: 'Human', types: ['Creature'], subtypes: ['Human'], power: 1, toughness: 1, colors: ['W'] };
 const SAMURAI = { name: 'Samurai', types: ['Creature'], subtypes: ['Samurai'], power: 2, toughness: 2, keywords: ['Vigilance'], colors: ['W'] };
+const TROLL_WARRIOR = { name: 'Troll Warrior', types: ['Creature'], subtypes: ['Troll', 'Warrior'], power: 4, toughness: 4, keywords: ['Trample'], colors: ['G'] };
+const PLANT = { name: 'Plant', types: ['Creature'], subtypes: ['Plant'], power: 0, toughness: 1, colors: ['G'] };
+const UGIN_SPIRIT = { name: 'Spirit', types: ['Creature'], subtypes: ['Spirit'], power: 2, toughness: 2, colors: [], impl: 'token:UginSpirit' };
+const PHYREXIAN_HYDRA = (keyword) => ({ name: 'Phyrexian Hydra', types: ['Creature'], subtypes: ['Phyrexian', 'Hydra'], power: 3, toughness: 3, keywords: [keyword], colors: ['G', 'W'] });
+
+/** Old-Growth Troll comes back as an Aura enchantment (only) attached to a Forest. */
+function returnTrollAura(fx, ctx, forestId) {
+  fx.move(ctx.sourceId, ['graveyard'], 'battlefield', { attachTo: forestId, mods: [{ setTypes: ['Enchantment'], subtypes: ['Aura'] }] });
+}
+/** Polukranos, Engine of Ruin: a 3/3 reach Hydra and a 3/3 lifelink Hydra. */
+function makeHydras(fx, ctx) {
+  fx.createToken(ctx.controller, PHYREXIAN_HYDRA('Reach'));
+  fx.createToken(ctx.controller, PHYREXIAN_HYDRA('Lifelink'));
+}
+
 // Reused spec objects: repeating the same object = "up to N" (unordered) targets.
 const GRAVEYARD_CARD = { upTo: true, card: () => true };
 const UP_TO_CREATURE = { upTo: true, perm: (s, c, ctrl, src, h) => h.isType(c, 'Creature') };
@@ -499,7 +514,345 @@ module.exports = {
     },
   },
 
+  // ─── Mono-Green Nissa ───────────────────────────────────────────────────────
+  // Llanowar Elves, Elvish Mystic, Forest: plain mana. Compleated (Nissa, Ascended
+  // Animist) is engine-level: two fewer loyalty per {G/P} paid with life.
+
+  // "{T}: Add {G}. / Ferocious — {T}: Add {G}{G}{G}{G}. Activate only if you control a
+  //  creature with power 4 or greater. / Eternalize {2}{G}{G}"
+  'Fanatic of Rhonas': {
+    complete: true,
+    static: {
+      // Tapping it picks the bigger of its two mana abilities when ferocious is on.
+      manaUnits: (s, c, h) => (s.battlefield.some(x => x.controller === c.controller && h.isType(x, 'Creature') && h.powerOf(x) >= 4)
+        ? [['G'], ['G'], ['G'], ['G']] : null),
+    },
+    abilities: {
+      // "{2}{G}{G}, Exile this card from your graveyard: Create a token that's a copy of it,
+      //  except it's a 4/4 black Zombie Snake Druid with no mana cost. Eternalize only as a sorcery."
+      eternalize: {
+        kind: 'activated', zone: 'graveyard', cost: '{2}{G}{G}', exileSelf: true, sorcerySpeed: true,
+        resolve: (fx, ctx) => fx.createToken(ctx.controller, { name: 'Fanatic of Rhonas', copyOf: 'Fanatic of Rhonas', types: ['Creature'], subtypes: ['Zombie', 'Snake', 'Druid'], power: 4, toughness: 4, colors: ['B'] }),
+      },
+    },
+  },
+
+  // "Trample / When Old-Growth Troll dies, if it was a creature, return it to the battlefield.
+  //  It's an Aura enchantment with enchant Forest you control and 'Enchanted Forest has
+  //  "{T}: Add {G}{G}" and "{1}, {T}, Sacrifice this land: Create a tapped 4/4 green Troll
+  //  Warrior creature token with trample."'"
+  'Old-Growth Troll': {
+    complete: true,
+    static: {
+      // These apply while it is an Aura attached to a Forest.
+      enchantedLandMana: [['G'], ['G']],
+      enchantedAbilities: ['Old-Growth Troll#trollToken'],
+      enchantLegal: (s, aura, host, h) => h.isType(host, 'Land') && h.subtypes(host).includes('Forest') && host.controller === aura.controller,
+    },
+    abilities: {
+      rebirth: {
+        kind: 'trigger', on: 'dies', self: true, // only fires when it died as a creature
+        resolve: (fx, ctx) => {
+          if (!fx.inGraveyard(ctx.sourceId)) return;
+          const forests = fx.state.battlefield.filter(c => c.controller === ctx.controller && fx.isType(c, 'Land') && fx.subtypes(c).includes('Forest')).map(c => c.id);
+          if (!forests.length) return; // nothing to enchant: it stays in the graveyard
+          if (forests.length === 1) { returnTrollAura(fx, ctx, forests[0]); return; }
+          fx.chooseCards(ctx.controller, forests, { min: 1, max: 1, cont: 'onChoose', pick: 'best', prompt: 'Choose a Forest you control to enchant' });
+        },
+        onChoose: (fx, ctx, ids) => returnTrollAura(fx, ctx, ids[0]),
+      },
+      // Granted to the enchanted Forest (its source is the land).
+      trollToken: {
+        kind: 'activated', granted: true, cost: '{1}', tap: true, sacrifice: true,
+        resolve: (fx, ctx) => fx.createToken(ctx.controller, TROLL_WARRIOR, { tapped: true }),
+      },
+    },
+  },
+
+  // Front — "Reach / {6}{W/P}: Transform Polukranos Reborn. Activate only as a sorcery."
+  // Back (Polukranos, Engine of Ruin 6/6 reach lifelink) — "Whenever Polukranos or another
+  //  nontoken Hydra you control dies, create a 3/3 green and white Phyrexian Hydra creature
+  //  token with reach and a 3/3 green and white Phyrexian Hydra creature token with lifelink."
+  'Polukranos Reborn': {
+    complete: true,
+    abilities: {
+      transform: { kind: 'activated', cost: '{6}{W/P}', sorcerySpeed: true, resolve: (fx, ctx) => fx.transform(ctx.sourceId) },
+      hydraSelf: { kind: 'trigger', face: 'back', on: 'dies', self: true, resolve: (fx, ctx) => makeHydras(fx, ctx) },
+      hydraOther: {
+        kind: 'trigger', face: 'back', on: 'dies',
+        match: (s, ev, c) => ev.cardId !== c.id && ev.controller === c.controller && !ev.token && ev.subtypes.includes('Hydra'),
+        resolve: (fx, ctx) => makeHydras(fx, ctx),
+      },
+    },
+  },
+
+  // "Reach / When this creature enters, reveal the top five cards of your library. Put a land
+  //  card from among them onto the battlefield and the rest into your graveyard. / When this
+  //  creature dies, you may exile it. If you do, put another target card from your graveyard
+  //  on top of your library."
+  'Cavalier of Thorns': {
+    complete: true,
+    abilities: {
+      reveal: {
+        kind: 'trigger', on: 'etb', match: (s, ev, c) => ev.cardId === c.id,
+        resolve: (fx, ctx) => {
+          const five = fx.library(ctx.controller).slice(0, 5).map(c => c.id);
+          const lands = five.filter(id => fx.isCardType(fx.card(id), 'Land'));
+          if (!lands.length) { for (const id of five) fx.move(id, ['library'], 'graveyard'); return; }
+          fx.chooseCards(ctx.controller, lands, { min: 1, max: 1, cont: 'onChoose', pick: 'best', prompt: 'Put a land card onto the battlefield', data: { five } });
+        },
+        onChoose: (fx, ctx, ids) => {
+          fx.move(ids[0], ['library'], 'battlefield', { controller: ctx.controller });
+          for (const id of ctx.data.five) if (id !== ids[0]) fx.move(id, ['library'], 'graveyard');
+        },
+      },
+      recycle: {
+        kind: 'trigger', on: 'dies', self: true,
+        targets: [{ card: (s, c, ctrl, src) => c.owner === ctrl && c.id !== src }],
+        resolve: (fx, ctx) => { if (fx.inGraveyard(ctx.sourceId)) fx.ask(ctx.controller, ['exile', 'decline'], 'onChoice', 'Exile Cavalier of Thorns to put the target card on top of your library?'); },
+        onChoice: (fx, ctx, option) => {
+          if (option !== 'exile' || !fx.move(ctx.sourceId, ['graveyard'], 'exile')) return;
+          fx.move(ctx.targets[0].id, ['graveyard'], 'libraryTop');
+        },
+      },
+    },
+  },
+
+  // "Trample / This creature enters with X +1/+1 counters on it. / When this creature enters,
+  //  choose one — • Double the number of +1/+1 counters on this creature. • This creature
+  //  fights target creature you don't control."
+  'Voracious Hydra': {
+    complete: true,
+    static: { entersWithXCounters: true },
+    abilities: {
+      etb: {
+        kind: 'trigger', on: 'etb', match: (s, ev, c) => ev.cardId === c.id,
+        modes: [
+          { label: 'Double the +1/+1 counters', targets: [], resolve: (fx, ctx) => { const c = fx.find(ctx.sourceId); if (c) fx.addCounter(c.id, '+1/+1', c.counters['+1/+1'] || 0); } },
+          { label: "Fight target creature you don't control", targets: ['creatureYouDontControl'], resolve: (fx, ctx) => fx.fight(ctx.sourceId, ctx.targets[0].id) },
+        ],
+      },
+    },
+  },
+
+  // "Whenever you tap a Forest for mana, add an additional {G}. / +1: Put three +1/+1 counters
+  //  on up to one target noncreature land you control. Untap it. It becomes a 0/0 Elemental
+  //  creature with vigilance and haste that's still a land. / −8: You get an emblem with
+  //  'Lands you control have indestructible.' Search your library for any number of Forest
+  //  cards, put them onto the battlefield tapped, then shuffle."
+  'Nissa, Who Shakes the World': {
+    complete: true,
+    static: { forestExtraMana: true },
+    abilities: {
+      animate: {
+        kind: 'activated', loyalty: +1, beneficial: true,
+        targets: [{ upTo: true, perm: (s, c, ctrl, src, h) => c.controller === ctrl && h.isType(c, 'Land') && !h.isType(c, 'Creature') }],
+        resolve: (fx, ctx) => {
+          const t = ctx.targets[0];
+          if (!t || !fx.find(t.id)) return;
+          fx.addCounter(t.id, '+1/+1', 3);
+          fx.untap(t.id);
+          fx.addPermanentMod(t.id, { types: ['Creature'], subtypes: ['Elemental'], setPT: [0, 0], keywords: ['vigilance', 'haste'] });
+        },
+      },
+      ultimate: {
+        kind: 'activated', loyalty: -8,
+        resolve: (fx, ctx) => {
+          fx.emblem(ctx.controller, 'landsIndestructible');
+          const forests = fx.library(ctx.controller).filter(c => fx.isCardType(c, 'Land') && fx.subtypes(c).includes('Forest')).map(c => c.id);
+          if (!forests.length) { fx.shuffle(ctx.controller); return; }
+          fx.chooseCards(ctx.controller, forests, { min: 0, max: forests.length, cont: 'onChoose', pick: 'best', prompt: 'Search for any number of Forest cards' });
+        },
+        onChoose: (fx, ctx, ids) => { for (const id of ids) fx.move(id, ['library'], 'battlefield', { tapped: true }); fx.shuffle(ctx.controller); },
+      },
+    },
+  },
+
+  // "Compleated / +1: Create an X/X green Phyrexian Horror creature token, where X is Nissa's
+  //  loyalty. / −1: Destroy target artifact or enchantment. / −7: Until end of turn,
+  //  creatures you control get +1/+1 for each Forest you control and gain trample."
+  'Nissa, Ascended Animist': {
+    complete: true,
+    abilities: {
+      horror: {
+        kind: 'activated', loyalty: +1,
+        resolve: (fx, ctx) => {
+          const n = fx.find(ctx.sourceId);
+          const x = n ? (n.counters.loyalty || 0) : ((ctx.ev && ctx.ev.loyalty) || 0); // last known loyalty if she's gone
+          fx.createToken(ctx.controller, { name: 'Phyrexian Horror', types: ['Creature'], subtypes: ['Phyrexian', 'Horror'], power: x, toughness: x, colors: ['G'] });
+        },
+      },
+      destroy: {
+        kind: 'activated', loyalty: -1,
+        targets: [{ perm: (s, c, ctrl, src, h) => h.isType(c, 'Artifact') || h.isType(c, 'Enchantment') }],
+        resolve: (fx, ctx) => fx.destroy(ctx.targets[0].id),
+      },
+      ultimate: {
+        kind: 'activated', loyalty: -7,
+        resolve: (fx, ctx) => {
+          const forests = fx.state.battlefield.filter(c => c.controller === ctx.controller && fx.isType(c, 'Land') && fx.subtypes(c).includes('Forest')).length;
+          for (const c of fx.creatures()) if (c.controller === ctx.controller) fx.pump(c.id, forests, forests, ['trample']);
+        },
+      },
+    },
+  },
+
+  // "+1: Create a 0/1 green Plant creature token. / −2: Put a +1/+1 counter on each creature
+  //  you control. / −7: You gain X life and draw X cards, where X is the number of lands you
+  //  control."
+  'Nissa, Voice of Zendikar': {
+    complete: true,
+    abilities: {
+      plant: { kind: 'activated', loyalty: +1, resolve: (fx, ctx) => fx.createToken(ctx.controller, PLANT) },
+      grow: {
+        kind: 'activated', loyalty: -2,
+        resolve: (fx, ctx) => { for (const c of fx.creatures()) if (c.controller === ctx.controller) fx.addCounter(c.id, '+1/+1', 1); },
+      },
+      ultimate: {
+        kind: 'activated', loyalty: -7,
+        resolve: (fx, ctx) => {
+          const x = fx.state.battlefield.filter(c => c.controller === ctx.controller && fx.isType(c, 'Land')).length;
+          fx.gainLife(ctx.controller, x);
+          fx.draw(ctx.controller, x);
+        },
+      },
+    },
+  },
+
+  // (Golgari Nissa Control)
+  // "Landfall — Whenever a land you control enters, put a loyalty counter on Nissa. / +1:
+  //  Untap target land you control. You may have it become a 3/3 Elemental creature with haste
+  //  and menace until end of turn. It's still a land. / −5: You may put a creature card with
+  //  mana value less than or equal to the number of lands you control onto the battlefield
+  //  from your hand or graveyard with two +1/+1 counters on it."
+  'Nissa of Shadowed Boughs': {
+    complete: true,
+    abilities: {
+      landfall: {
+        kind: 'trigger', on: 'etb',
+        match: (s, ev, c, h) => { const e = h.find(ev.cardId); return !!e && e.controller === c.controller && h.isType(e, 'Land'); },
+        resolve: (fx, ctx) => fx.addCounter(ctx.sourceId, 'loyalty', 1),
+      },
+      untap: {
+        kind: 'activated', loyalty: +1, beneficial: true,
+        targets: [{ perm: (s, c, ctrl, src, h) => c.controller === ctrl && h.isType(c, 'Land') }],
+        resolve: (fx, ctx) => { fx.untap(ctx.targets[0].id); fx.ask(ctx.controller, ['animate', 'decline'], 'onChoice', 'Make it a 3/3 Elemental with haste and menace until end of turn?'); },
+        onChoice: (fx, ctx, option) => {
+          if (option === 'animate') fx.addMod(ctx.targets[0].id, { types: ['Creature'], subtypes: ['Elemental'], setPT: [3, 3], keywords: ['haste', 'menace'] });
+        },
+      },
+      ultimate: {
+        kind: 'activated', loyalty: -5,
+        resolve: (fx, ctx) => {
+          const lands = fx.state.battlefield.filter(c => c.controller === ctx.controller && fx.isType(c, 'Land')).length;
+          const options = [...fx.hand(ctx.controller), ...fx.state.players[ctx.controller].graveyard]
+            .filter(c => fx.isCardType(c, 'Creature') && fx.mv(c) <= lands).map(c => c.id);
+          if (options.length) fx.chooseCards(ctx.controller, options, { min: 0, max: 1, cont: 'onChoose', pick: 'best', prompt: 'Put a creature card onto the battlefield' });
+        },
+        onChoose: (fx, ctx, ids) => { for (const id of ids) fx.move(id, ['hand', 'graveyard'], 'battlefield', { controller: ctx.controller, counters: { '+1/+1': 2 } }); },
+      },
+    },
+  },
+
+  // "Colorless spells you cast cost {2} less to cast. / +1: Exile the top card of your library
+  //  face down and look at it. Create a 2/2 colorless Spirit creature token. When that token
+  //  leaves the battlefield, put the exiled card into your hand. / −3: Destroy target
+  //  permanent that's one or more colors."
+  'Ugin, the Ineffable': {
+    complete: true,
+    static: { spellCostDelta: (s, perm, spell) => (spell.player === perm.controller && spell.colors.length === 0 ? -2 : 0) },
+    abilities: {
+      spirit: {
+        kind: 'activated', loyalty: +1,
+        resolve: (fx, ctx) => {
+          const exiled = fx.exileTopFaceDown(ctx.controller);
+          const token = fx.createToken(ctx.controller, UGIN_SPIRIT);
+          if (exiled) fx.link(token, { exiled: [{ id: exiled }] });
+        },
+      },
+      destroy: {
+        kind: 'activated', loyalty: -3,
+        targets: [{ perm: (s, c, ctrl, src, h) => h.colors(c).length > 0 }],
+        resolve: (fx, ctx) => fx.destroy(ctx.targets[0].id),
+      },
+    },
+  },
+
+  // "+2: Ugin deals 3 damage to any target. / −X: Exile each permanent with mana value X or
+  //  less that's one or more colors. / −10: You gain 7 life, draw seven cards, then put up to
+  //  seven permanent cards from your hand onto the battlefield."
+  'Ugin, the Spirit Dragon': {
+    complete: true,
+    abilities: {
+      bolt: { kind: 'activated', loyalty: +2, targets: ['any'], resolve: (fx, ctx) => fx.damage(ctx.source, ctx.targets[0], 3) },
+      sweep: {
+        kind: 'activated', loyalty: 'X',
+        resolve: (fx, ctx) => { for (const c of fx.state.battlefield.slice()) if (fx.colors(c).length > 0 && fx.mv(c) <= ctx.x) fx.exile(c.id); },
+      },
+      ultimate: {
+        kind: 'activated', loyalty: -10,
+        resolve: (fx, ctx) => {
+          fx.gainLife(ctx.controller, 7);
+          fx.draw(ctx.controller, 7);
+          const perms = fx.hand(ctx.controller).filter(c => fx.isPermanentCard(c)).map(c => c.id);
+          if (perms.length) fx.chooseCards(ctx.controller, perms, { min: 0, max: 7, cont: 'onChoose', pick: 'best', prompt: 'Put up to seven permanent cards onto the battlefield' });
+        },
+        onChoose: (fx, ctx, ids) => { for (const id of ids) fx.move(id, ['hand'], 'battlefield', { controller: ctx.controller }); },
+      },
+    },
+  },
+
+  // "Search your library for up to two basic land cards, reveal those cards, put one onto the
+  //  battlefield tapped and the other into your hand, then shuffle."
+  Cultivate: {
+    complete: true,
+    spell: {
+      targets: [],
+      resolve: (fx, ctx) => {
+        const basics = fx.library(ctx.controller).filter(c => fx.isBasicLand(c)).map(c => c.id);
+        if (!basics.length) { fx.shuffle(ctx.controller); return; }
+        fx.chooseCards(ctx.controller, basics, { min: 0, max: 2, cont: 'onPick', pick: 'best', prompt: 'Search for up to two basic land cards' });
+      },
+      onPick: (fx, ctx, ids) => {
+        if (ids.length === 2) {
+          fx.chooseCards(ctx.controller, ids, { min: 1, max: 1, cont: 'onSplit', pick: 'best', prompt: 'Which one goes onto the battlefield tapped?', data: { ids } });
+          return;
+        }
+        if (ids.length === 1) fx.move(ids[0], ['library'], 'battlefield', { tapped: true });
+        fx.shuffle(ctx.controller);
+      },
+      onSplit: (fx, ctx, ids) => {
+        const other = ctx.data.ids.find(id => id !== ids[0]);
+        fx.move(ids[0], ['library'], 'battlefield', { tapped: true });
+        fx.move(other, ['library'], 'hand');
+        fx.shuffle(ctx.controller);
+      },
+    },
+  },
+
+  // "{T}: Add {C}. / {2}, {T}: Choose a color. Add an amount of mana of that color equal to
+  //  your devotion to that color."
+  'Nykthos, Shrine to Nyx': {
+    complete: true,
+    abilities: {
+      devotion: {
+        kind: 'mana', cost: '{2}', tap: true,
+        choices: (s, c, h) => ['W', 'U', 'B', 'R', 'G'].filter(col => h.devotion(c.controller, col) > 0),
+        produce: (s, c, h, color) => ({ [color]: h.devotion(c.controller, color) }),
+      },
+    },
+  },
+
   // ─── Tokens with abilities ──────────────────────────────────────────────────
+  // Ugin's Spirit: "When that token leaves the battlefield, put the exiled card into your hand."
+  'token:UginSpirit': {
+    abilities: {
+      returnCard: {
+        kind: 'trigger', on: 'ltb',
+        resolve: (fx, ctx) => { for (const e of (ctx.ev.linked && ctx.ev.linked.exiled) || []) fx.move(e.id, ['exile'], 'hand'); },
+      },
+    },
+  },
   // Clue: "{2}, Sacrifice this token: Draw a card."
   'token:Clue': {
     abilities: {

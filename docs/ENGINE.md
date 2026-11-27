@@ -42,6 +42,11 @@ decision (2026-11-11) and the only legality criterion:
 Source: Scryfall's `legalities` per card, which tracks Wizards' official banned lists.
 Rebuild the card data after a Historic banned-list update to pick up changes.
 
+**Every card must be castable with its own deck's mana** (owner rule, 2026-11-27): no card
+may need a color the deck's lands and mana creatures can't make — e.g. no {B} card in a
+mono-green deck. Phyrexian symbols are fine (payable with life). Enforced by
+`npm run build:cards` (fails) and `test/engine.test.js` via `uncastableCards(deck)`.
+
 ## Model
 
 - **State** is plain JSON. `s.pending = { player, kind }` is the one decision the game
@@ -60,11 +65,14 @@ npm run sim -- --games 1000                 # simulate games
 npm run sim -- --replay 137 --decks "Red Aggro|Blue Control" --policy chaos --verbose
 npm run build:cards                         # refetch card data from Scryfall (+ legality check)
 npm run mutation-test                       # inject rules bugs; every one must make a test fail
+npm run mutation-test -- --from 1 --to 40   # run a slice (each slice fits in one sitting)
+npm run mutation-test -- --check            # list mutation patterns that no longer match the code
 ```
 
 A simulator failure prints seed, decks and bot policies; `--replay` reproduces it
 action for action. Run `npm run mutation-test` after changing the engine: a test suite
-that stays green when the rules are broken is worthless.
+that stays green when the rules are broken is worthless. The mutation test backs up the
+files it mutates (`.mutation-backup/`); if a run is killed, the next run restores them.
 
 ## M1 scope (done)
 
@@ -89,7 +97,8 @@ the entry shape.
 | Red Aggro | ✅ 12/12 cards — `test/engine.redaggro.test.js` |
 | White Knight | ✅ 13/13 cards — `test/engine.whiteknight.test.js` |
 | Black Devotion | ✅ 14/14 cards — `test/engine.blackdevotion.test.js` |
-| other 12 decks | backlog (see `npm run sim`) |
+| Mono-Green Nissa | ✅ 15/15 cards — `test/engine.monogreen.test.js` (Nissa of Shadowed Boughs replaced by Nissa, Voice of Zendikar: color rule) |
+| other 11 decks | backlog (see `npm run sim`) |
 
 Engine machinery added for Red Aggro (reused by every later deck):
 triggered abilities on the stack (APNAP order, targets chosen when put on the stack,
@@ -121,6 +130,24 @@ turn"), choosing cards during resolution (`chooseCards`, min..max — Thoughtsei
 sacrifice choices, reanimation), "up to two" targets enumerated as unordered sets,
 player and opponent targets, and {T}-cost abilities whose source can't also pay mana
 for them.
+
+Added for Mono-Green Nissa:
+- **Mana pool.** Each player has a pool that empties at the end of every step. A mana
+  source taps for a list of units (`manaUnits`), so effects can add mana: Nissa, Who
+  Shakes the World (a Forest makes {G}{G}), Old-Growth Troll's Aura ({G}{G}), ferocious
+  Fanatic of Rhonas ({G}{G}{G}{G}). Payment spends floating mana first; whatever a tapped
+  source makes beyond the cost floats in the pool for the next spell in the same step.
+  The solver stays exact and groups identical sources so many Forests stay fast.
+- **Explicit mana abilities** (`activateMana`, no stack) for abilities with a cost or a
+  choice — Nykthos: {2},{T}: devotion mana of a chosen color.
+- **Auras**: attached permanents (`attachedTo`), "enchant …" legality as a state-based
+  action, and Auras that give the enchanted permanent mana or activated abilities.
+- **Transforming cards**: the back face's characteristics and face-specific abilities;
+  each face only keeps the keywords in its own text.
+- Modal ("choose one") triggers, fight, "enters with X +1/+1 counters", compleated,
+  loyalty −X, emblems, library search + shuffle, abilities activated from the graveyard
+  (eternalize) with token copies, effects that replace a permanent's types, colors, and
+  cost reductions (Ugin, the Ineffable).
 
 ### Known simplifications
 

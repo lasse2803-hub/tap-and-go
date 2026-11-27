@@ -137,4 +137,14 @@ async function fetchCollection(names) {
     process.exit(2);
   }
   console.log('Legality: no card is banned in Historic.');
+
+  // Owner rule: every card must be castable with its own deck's mana (no {B} card in a
+  // mono-green deck). Uses the engine's mana rules on the data just written.
+  const { uncastableCards } = require(path.join(ROOT, 'server', 'engine', 'cardDb.js'));
+  const offColor = decks.map(d => ({ deck: d.name, cards: uncastableCards(d) })).filter(x => x.cards.length);
+  if (offColor.length) {
+    for (const x of offColor) console.error(`UNCASTABLE in ${x.deck}: ${x.cards.join(', ')}`);
+    process.exit(3);
+  }
+  console.log('Colors: every card is castable with its own deck\'s mana.');
 })().catch(e => { console.error(e); process.exit(1); });

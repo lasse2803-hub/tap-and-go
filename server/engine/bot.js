@@ -143,6 +143,9 @@ function sensible(s, actions, rng) {
   if (lands.length) return lands.find(a => P.exile.some(c => c.id === a.cardId)) || lands[0];
   const casts = actions.filter(a => a.type === 'cast');
   const myMain = s.active === p && (s.step === 'main1' || s.step === 'main2') && s.stack.length === 0;
+  // Big mana abilities (Nykthos: devotion mana) before casting, when they net real mana.
+  const bigMana = actions.filter(a => a.type === 'activateMana' && a.choice && G.devotion(s, p, a.choice) >= 3);
+  if (bigMana.length && myMain && R.rand(rng) < 0.5) return R.pick(rng, bigMana);
   const sane = casts.filter(a => goodTargets(s, a.targets, opp));
   if (sane.length) {
     if (myMain) {
@@ -156,13 +159,14 @@ function sensible(s, actions, rng) {
     if (R.rand(rng) < 0.25) return R.pick(rng, sane);
   }
   // Activated abilities, with targets that make sense for the ability.
-  const abilityOf = (a) => G.lookup(`${prefixOf(G.find(s, a.cardId))}#${a.ability}`);
+  // Granted abilities already carry their full key; graveyard abilities aren't on the battlefield.
+  const abilityOf = (a) => G.lookup(a.ability.includes('#') ? a.ability : `${prefixOf(cardIn(s, a.cardId))}#${a.ability}`);
   const acts = actions.filter(a => a.type === 'activate' && goodTargets(s, a.targets, opp, !!abilityOf(a).beneficial));
   // Planeswalkers: use a loyalty ability every turn in the main phase.
   const loyalty = acts.filter(a => abilityOf(a).loyalty !== undefined);
   if (loyalty.length && myMain && R.rand(rng) < 0.9) return R.pick(rng, loyalty);
   // Others (animate a land, crack a Clue, grant lifelink …): once per permanent per turn.
-  const other = acts.filter(a => abilityOf(a).loyalty === undefined && !(G.find(s, a.cardId).mods || []).length);
+  const other = acts.filter(a => abilityOf(a).loyalty === undefined && !(cardIn(s, a.cardId).mods || []).length);
   if (other.length && s.active === p && s.step === 'beginCombat' && R.rand(rng) < 0.6) return R.pick(rng, other);
   if (other.length && s.active !== p && s.step === 'end' && R.rand(rng) < 0.3) return R.pick(rng, other);
   return actions.find(a => a.type === 'pass');

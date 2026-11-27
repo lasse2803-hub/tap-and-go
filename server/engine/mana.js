@@ -2,13 +2,18 @@
  * Mana costs and payment.
  *
  * parseCost('{2}{R}{G/P}', x) → { generic, colored: { W,U,B,R,G,C }, phyrexian: ['G'], hasX }
- * solvePayment(cost, sources, life) → { tap: [sourceIds], life } or null
+ * solvePayment(cost, sources, life, pool) → { tap, fromPool, life, excess } or null
  *
- * Sources are { id, options: ['G','W',…] } — each taps for exactly one mana of one of
- * its options. The solver is exact (backtracking), so "can I cast this?" is never
- * answered wrongly; the pool sizes involved are tiny.
+ * A source taps for ALL of its units at once: units = [[colors], [colors], …].
+ *   Forest                     [['G']]
+ *   Forest + Nissa             [['G'], ['G']]        ("tap a Forest → add an additional {G}")
+ *   Overgrown Tomb + Nissa     [['B','G'], ['G']]
+ * (legacy { options } is read as a single unit). Floating mana in the pool pays first;
+ * mana produced but not needed is returned as `excess` and goes back into the pool.
+ * The solver is exact: "can I pay this?" is never answered wrongly.
  */
 const COLORS = ['W', 'U', 'B', 'R', 'G'];
+const POOL_COLORS = [...COLORS, 'C'];
 
 function parseCost(str, x = 0) {
   const cost = { generic: 0, colored: { W: 0, U: 0, B: 0, R: 0, G: 0, C: 0 }, phyrexian: [], hasX: false };
@@ -27,48 +32,97 @@ function totalMana(cost) {
   return cost.generic + Object.values(cost.colored).reduce((a, b) => a + b, 0) + cost.phyrexian.length;
 }
 
-/**
- * Find sources to tap (and life to pay for Phyrexian symbols) for `cost`.
- * Prefers paying Phyrexian with mana; only pays life while staying above 2 life.
- */
-function solvePayment(cost, sources, life = 20) {
-  const reqs = [];
-  for (const c of [...COLORS, 'C']) for (let i = 0; i < cost.colored[c]; i++) reqs.push({ color: c, phy: false });
-  for (const c of cost.phyrexian) reqs.push({ color: c, phy: true });
-  // Scarce colors first: fewer usable sources → decide earlier.
-  const usable = (color) => sources.filter(s => s.options.includes(color)).length;
-  reqs.sort((a, b) => (a.phy - b.phy) || (usable(a.color) - usable(b.color)));
-  // Least flexible sources first, so flexible ones stay free for later needs.
-  const ordered = sources.slice().sort((a, b) => a.options.length - b.options.length);
+const emptyPool = () => ({ W: 0, U: 0, B: 0, R: 0, G: 0, C: 0 });
 
-  const used = new Set();
+/**
+ * Find how to pay `cost` from floating `pool` mana and `sources` (tapped whole).
+ * Prefers mana over life for Phyrexian symbols; pays life only while staying above 2.
+ */
+function solvePayment(cost, sources, life = 20, pool = null) {
+  const srcs = sources.map(s => ({ id: s.id, units: s.units || [s.options] }));
+  const poolLeft = { ...emptyPool(), ...(pool || {}) };
+  const reqs = [];
+  for (const c of POOL_COLORS) for (let i = 0; i < cost.colored[c]; i++) reqs.push({ color: c, phy: false });
+  for (const c of cost.phyrexian) reqs.push({ color: c, phy: true });
+  const supply = (color) => poolLeft[color] + srcs.reduce((n, s) => n + s.units.filter(u => u.includes(color)).length, 0);
+  reqs.sort((a, b) => (a.phy - b.phy) || (supply(a.color) - supply(b.color)));
+
+  // Identical sources are interchangeable: try one per signature (kills permutation blow-up).
+  const groups = new Map();
+  for (const s of srcs.slice().sort((a, b) => a.units.length - b.units.length || a.units.flat().length - b.units.flat().length)) {
+    const key = JSON.stringify(s.units.map(u => u.slice().sort()).sort());
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(s);
+  }
+  const tapped = new Map(); // id → used flags per unit
+  const byId = new Map(srcs.map(s => [s.id, s]));
   let lifePaid = 0;
+  const fromPool = emptyPool();
+
+  // Least flexible unit of a source that can make `color`.
+  const pickUnit = (units, used, color) => {
+    let best = -1;
+    units.forEach((u, i) => { if (!used[i] && u.includes(color) && (best === -1 || u.length < units[best].length)) best = i; });
+    return best;
+  };
+  const capacity = () => Object.values(poolLeft).reduce((a, b) => a + b, 0)
+    + [...tapped].reduce((n, [id, used]) => n + used.filter(u => !u).length, 0)
+    + srcs.filter(s => !tapped.has(s.id)).reduce((n, s) => n + s.units.length, 0);
 
   const dfs = (i) => {
-    if (i === reqs.length) {
-      const free = ordered.filter(s => !used.has(s.id));
-      return free.length >= cost.generic;
-    }
-    const r = reqs[i];
-    for (const s of ordered) {
-      if (used.has(s.id) || !s.options.includes(r.color)) continue;
-      used.add(s.id);
+    if (i === reqs.length) return capacity() >= cost.generic;
+    const { color, phy } = reqs[i];
+    if (poolLeft[color] > 0) {
+      poolLeft[color]--; fromPool[color]++;
       if (dfs(i + 1)) return true;
-      used.delete(s.id);
+      poolLeft[color]++; fromPool[color]--;
     }
-    if (r.phy && life - lifePaid - 2 > 2) {
+    for (const [id, used] of tapped) {
+      const u = pickUnit(byId.get(id).units, used, color);
+      if (u === -1) continue;
+      used[u] = true;
+      if (dfs(i + 1)) return true;
+      used[u] = false;
+    }
+    for (const members of groups.values()) {
+      const s = members.find(m => !tapped.has(m.id));
+      if (!s) continue;
+      const used = s.units.map(() => false);
+      const u = pickUnit(s.units, used, color);
+      if (u === -1) continue;
+      used[u] = true;
+      tapped.set(s.id, used);
+      if (dfs(i + 1)) return true;
+      tapped.delete(s.id);
+    }
+    if (phy && life - lifePaid - 2 > 2) {
       lifePaid += 2;
       if (dfs(i + 1)) return true;
       lifePaid -= 2;
     }
     return false;
   };
-
   if (!dfs(0)) return null;
-  const tap = [...used];
-  const free = ordered.filter(s => !used.has(s.id));
-  for (let k = 0; k < cost.generic; k++) tap.push(free[k].id);
-  return { tap, life: lifePaid };
+
+  // Generic: already-produced units first, then floating mana, then tap more (smallest first).
+  let need = cost.generic;
+  const excess = emptyPool();
+  for (const [id, used] of tapped) {
+    byId.get(id).units.forEach((u, i) => {
+      if (used[i]) return;
+      if (need > 0) { used[i] = true; need--; }
+    });
+  }
+  for (const c of POOL_COLORS) { const k = Math.min(poolLeft[c], need); poolLeft[c] -= k; fromPool[c] += k; need -= k; }
+  for (const s of srcs.filter(x => !tapped.has(x.id)).sort((a, b) => a.units.length - b.units.length)) {
+    if (need <= 0) break;
+    const used = s.units.map(() => false);
+    for (let i = 0; i < used.length && need > 0; i++) { used[i] = true; need--; }
+    tapped.set(s.id, used);
+  }
+  // Whatever tapped sources produced beyond the cost floats in the pool.
+  for (const [id, used] of tapped) byId.get(id).units.forEach((u, i) => { if (!used[i]) excess[u[0]]++; });
+  return { tap: [...tapped.keys()], fromPool, life: lifePaid, excess };
 }
 
-module.exports = { parseCost, solvePayment, totalMana, COLORS };
+module.exports = { parseCost, solvePayment, totalMana, emptyPool, COLORS, POOL_COLORS };

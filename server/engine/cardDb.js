@@ -49,6 +49,7 @@ function buildChar(d) {
     loyalty: pickF('loyalty'),
     keywords: (d.keywords || []).map(k => k.toLowerCase()),
     producedMana: d.produced_mana || [],
+    colors: pickF('colors') || d.colors || [],
   };
   // Adventure: the second face is an instant/sorcery cast from hand, then the card is
   // exiled and the creature may be cast from exile later.
@@ -56,7 +57,32 @@ function buildChar(d) {
     const f = d.card_faces[1];
     ch.adventure = { name: f.name, manaCost: f.mana_cost || '', typeLine: f.type_line, types: f.type_line.split(' — ')[0].split(/\s+/).filter(w => TYPE_WORDS.includes(w)) };
   }
+  // Double-faced cards: Scryfall lists the keywords of BOTH faces on the card. Each face
+  // keeps only the keywords its own text has (Polukranos Reborn has reach, not lifelink).
+  if ((d.layout === 'transform' || d.layout === 'modal_dfc') && d.card_faces) {
+    ch.keywords = faceKeywords(ch.keywords, ch.oracle);
+    if (d.layout === 'transform' && d.card_faces[1]) ch.back = buildFaceChar(d, d.card_faces[1], d.keywords);
+  }
   return finishChar(ch);
+}
+
+/** The card's (Scryfall) keywords that appear in this face's rules text. */
+function faceKeywords(keywords, oracle) {
+  const text = (oracle || '').toLowerCase();
+  return keywords.filter(k => new RegExp(`(^|[\\s,(])${k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}($|[\\s,.)])`).test(text));
+}
+
+/** Characteristics of the back face of a transforming card. */
+function buildFaceChar(d, f, cardKeywords) {
+  const [left, right = ''] = (f.type_line || '').split(' — ');
+  const words = left.split(/\s+/);
+  return finishChar({
+    name: f.name, fullName: d.name, layout: d.layout, manaCost: '', cmc: d.cmc || 0, typeLine: f.type_line,
+    types: words.filter(w => TYPE_WORDS.includes(w)), supertypes: words.filter(w => SUPERTYPE_WORDS.includes(w)),
+    subtypes: right ? right.split(/\s+/) : [], oracle: f.oracle_text || '',
+    power: f.power, toughness: f.toughness, loyalty: f.loyalty,
+    keywords: faceKeywords((cardKeywords || []).map(k => k.toLowerCase()), f.oracle_text), producedMana: [], colors: f.colors || [],
+  });
 }
 
 function finishChar(ch) {
@@ -106,6 +132,30 @@ function getDeck(name) {
   return d;
 }
 
+/**
+ * Owner rule (2026-11-27): every card must be castable with its own deck's mana. Returns the
+ * cards needing a color that the deck's lands and mana creatures can't make (Phyrexian
+ * symbols are fine — they can be paid with life). E.g. a {B} card in a mono-green deck.
+ */
+function uncastableCards(deck) {
+  const produce = new Set();
+  for (const { name } of deck.cards) { const o = manaOptions(name); if (o) o.forEach(c => produce.add(c)); }
+  const out = [];
+  for (const { name } of deck.cards) {
+    const c = char(name);
+    if (c.is('Land')) continue;
+    for (const cost of [c.manaCost, c.adventure && c.adventure.manaCost].filter(Boolean)) {
+      for (const sym of cost.match(/\{[^}]+\}/g) || []) {
+        const parts = sym.slice(1, -1).split('/');
+        if (parts.includes('P')) continue;
+        const colors = parts.filter(p => 'WUBRG'.includes(p));
+        if (colors.length && !colors.some(x => produce.has(x))) { out.push(`${name} needs ${sym}`); break; }
+      }
+    }
+  }
+  return [...new Set(out)];
+}
+
 /** TEST SEAM: register a synthetic card (Scryfall-shaped) for rules scenario tests. */
 function _registerTestCard(def) {
   const d = { layout: 'normal', mana_cost: '', cmc: 0, oracle_text: '', keywords: [], legalities: {}, ...def };
@@ -114,4 +164,4 @@ function _registerTestCard(def) {
   return CHARS[d.name];
 }
 
-module.exports = { CARDS, DECKS, char, manaOptions, num, getDeck, MANA_CREATURES, makeTokenChar, _registerTestCard };
+module.exports = { CARDS, DECKS, char, manaOptions, num, getDeck, MANA_CREATURES, makeTokenChar, uncastableCards, _registerTestCard };

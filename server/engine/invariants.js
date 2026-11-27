@@ -47,6 +47,7 @@ function checkInvariants(s) {
   for (const p of [0, 1]) {
     const P = s.players[p];
     if (!isInt(P.life) || !isInt(P.poison)) v.push(`P${p} life/poison not integers`);
+    for (const [col, n] of Object.entries(P.pool || {})) if (!isInt(n) || n < 0) v.push(`P${p} mana pool ${col}=${n}`);
     if (P.landsPlayed > 1) v.push(`P${p} played ${P.landsPlayed} lands this turn`);
     for (const z of ['hand', 'library']) for (const c of P[z]) {
       if (c.tapped || c.damage || Object.keys(c.counters).length || (c.mods && c.mods.length) || c.playable || c.onAdventure) {
@@ -77,9 +78,10 @@ function checkInvariants(s) {
       for (const c of s.battlefield) {
         if (G.isType(c, 'Creature', s)) {
           const t = G.toughOf(s, c);
-          if (t <= 0 || (c.damage >= t && !G.hasKw(c, 'indestructible'))) v.push(`${c.name} should have died (damage ${c.damage}, toughness ${t})`);
+          if (t <= 0 || (c.damage >= t && !G.isIndestructible(s, c))) v.push(`${c.name} should have died (damage ${c.damage}, toughness ${t})`);
         }
         if (G.isType(c, 'Planeswalker', s) && (c.counters.loyalty || 0) <= 0) v.push(`${c.name} at 0 loyalty still on battlefield`);
+        if (c.attachedTo !== undefined && !G.find(s, c.attachedTo)) v.push(`Aura ${c.name} attached to nothing`);
       }
     }
     // 5. Hand size is enforced at end of turn.

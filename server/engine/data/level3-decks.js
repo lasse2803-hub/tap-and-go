@@ -2,7 +2,9 @@
  * Level 3 decks designed in chat (2026-07). Not yet in the client's PRESET_DECKS —
  * they live here so the engine simulator covers them. Same list format as the
  * client presets. Final versions: Izzet without The Royal Scions (+4 Reckless
- * Charge), Mono-Green with Fanatic of Rhonas (not Karametra's Acolyte), Golgari
+ * Charge), Mono-Green with Fanatic of Rhonas (not Karametra's Acolyte) and Nissa, Voice of
+ * Zendikar (2026-11-27: replaced Nissa of Shadowed Boughs — it needs {B}, which a mono-green
+ * deck can't make; every card must be castable with its own deck's mana), Golgari
  * without Pernicious Deed.
  * Note: Karametra's Acolyte and Pernicious Deed were removed in July under an earlier
  * legality reading. Under the current rule (only cards BANNED in Historic are excluded)
@@ -44,7 +46,7 @@ module.exports = [
 3 Voracious Hydra (M20)
 3 Nissa, Who Shakes the World (WAR)
 2 Nissa, Ascended Animist (MOM)
-1 Nissa of Shadowed Boughs (ZNR)
+1 Nissa, Voice of Zendikar (M19)
 1 Ugin, the Ineffable (WAR)
 1 Ugin, the Spirit Dragon (M15)
 4 Cultivate (STA)

@@ -30,6 +30,15 @@ test('card db: all decks are 60 cards, every card known and not banned in Histor
   }
 });
 
+// Owner rule: every card must be castable with its own deck's mana.
+test("card db: every card is castable with its own deck's mana (no off-color cards)", () => {
+  for (const d of db.DECKS) assert.deepEqual(db.uncastableCards(d), [], d.name);
+  const probe = { name: 'probe', cards: [{ name: 'Forest', qty: 20 }, { name: 'Nykthos, Shrine to Nyx', qty: 4 },
+    { name: 'Nissa of Shadowed Boughs', qty: 1 }, { name: 'Nissa, Ascended Animist', qty: 1 }] };
+  assert.deepEqual(db.uncastableCards(probe), ['Nissa of Shadowed Boughs needs {B}'],
+    'a {B} card in a mono-green deck is caught (Nykthos is no black source); {G/P} is fine');
+});
+
 test('card db: every land taps for mana; non-dork creatures and planeswalkers do not', () => {
   for (const name of Object.keys(db.CARDS)) {
     const c = db.char(name);
@@ -61,9 +70,32 @@ test('mana: solver is exact and saves flexible sources', () => {
 });
 
 test('mana: Phyrexian paid with life only above 2 life, mana preferred', () => {
-  assert.deepEqual(solvePayment(parseCost('{G/P}'), [], 20), { tap: [], life: 2 });
+  const byLife = solvePayment(parseCost('{G/P}'), [], 20);
+  assert.deepEqual([byLife.tap, byLife.life], [[], 2]);
   assert.equal(solvePayment(parseCost('{G/P}'), [], 4), null);
-  assert.deepEqual(solvePayment(parseCost('{G/P}'), [{ id: 'f', options: ['G'] }], 20), { tap: ['f'], life: 0 });
+  const byMana = solvePayment(parseCost('{G/P}'), [{ id: 'f', options: ['G'] }], 20);
+  assert.deepEqual([byMana.tap, byMana.life], [['f'], 0]);
+});
+
+test('mana: multi-mana sources, floating pool mana, and excess back to the pool', () => {
+  const forest2 = (id) => ({ id, units: [['G'], ['G']] }); // Forest with Nissa
+  const one = solvePayment(parseCost('{G}'), [forest2('a')], 20);
+  assert.deepEqual(one.tap, ['a']);
+  assert.equal(one.excess.G, 1, 'the second {G} floats');
+  const three = solvePayment(parseCost('{1}{G}{G}'), [forest2('a'), forest2('b')], 20);
+  assert.equal(three.tap.length, 2);
+  assert.equal(three.excess.G, 1);
+  const fromPool = solvePayment(parseCost('{2}{G}'), [forest2('a')], 20, { G: 1 });
+  assert.deepEqual(fromPool.tap, ['a'], 'floating {G} + one Forest');
+  assert.equal(fromPool.fromPool.G, 1);
+  assert.equal(solvePayment(parseCost('{G}{G}{G}'), [forest2('a')], 20), null);
+  // Overgrown Tomb + Nissa makes {B} or {G}, plus {G}: pays {B}{G} alone.
+  assert.ok(solvePayment(parseCost('{B}{G}'), [{ id: 't', units: [['B', 'G'], ['G']] }], 20));
+  // Many identical sources don't blow up the search when payment is impossible.
+  const forests = Array.from({ length: 25 }, (_, i) => ({ id: `f${i}`, units: [['G']] }));
+  const t0 = Date.now();
+  assert.equal(solvePayment(parseCost('{W}{G}{G}{G}{G}'), forests, 20), null);
+  assert.ok(Date.now() - t0 < 200, 'fast even with 25 Forests');
 });
 
 // ─── Turn structure & priority ───────────────────────────────────────────────
