@@ -183,7 +183,7 @@
  {
   "name": "Red Aggro",
   "level": 1,
-  "description": "Fast burn and hasty creatures — end the game quickly",
+  "description": "Fast burn and hasty creatures \u2014 end the game quickly",
   "cards": [
    {
     "qty": 4,
@@ -293,7 +293,7 @@
  {
   "name": "Azorius Control",
   "level": 2,
-  "description": "White-blue control — counter, wipe the board, and win with planeswalkers",
+  "description": "White-blue control \u2014 counter, wipe the board, and win with planeswalkers",
   "cards": [
    {
     "qty": 3,
@@ -380,7 +380,7 @@
  {
   "name": "Boros Burn",
   "level": 2,
-  "description": "Red-white aggro — relentless burn spells, spectacle synergy, and Roiling Vortex pressure",
+  "description": "Red-white aggro \u2014 relentless burn spells, spectacle synergy, and Roiling Vortex pressure",
   "cards": [
    {
     "qty": 4,
@@ -451,7 +451,7 @@
  {
   "name": "Simic Control (Pokemon)",
   "level": 2,
-  "description": "Green-blue control — ramp into huge threats, fog, counters, and Kiora damage prevention",
+  "description": "Green-blue control \u2014 ramp into huge threats, fog, counters, and Kiora damage prevention",
   "cards": [
    {
     "qty": 2,
@@ -526,7 +526,7 @@
  {
   "name": "Selesnya Midrange (Star Wars)",
   "level": 2,
-  "description": "Green-white creatures — efficient threats, instant-speed plays, and board wipe protection",
+  "description": "Green-white creatures \u2014 efficient threats, instant-speed plays, and board wipe protection",
   "cards": [
    {
     "qty": 4,
@@ -605,7 +605,7 @@
  {
   "name": "Dimir Rogues",
   "level": 2,
-  "description": "Blue-black tempo — flash rogues, mill synergy, and hand disruption",
+  "description": "Blue-black tempo \u2014 flash rogues, mill synergy, and hand disruption",
   "cards": [
    {
     "qty": 4,
@@ -676,7 +676,7 @@
  {
   "name": "Rakdos Midrange (Pokemon)",
   "level": 2,
-  "description": "Black-red value — efficient removal, discard, delirium synergy, and recursive threats",
+  "description": "Black-red value \u2014 efficient removal, discard, delirium synergy, and recursive threats",
   "cards": [
    {
     "qty": 4,
@@ -767,7 +767,7 @@
  {
   "name": "Gruul Dinosaurs",
   "level": 2,
-  "description": "Red-green ramp — tribal dinosaurs, fight removal, and massive hasty threats",
+  "description": "Red-green ramp \u2014 tribal dinosaurs, fight removal, and massive hasty threats",
   "cards": [
    {
     "qty": 4,
@@ -832,247 +832,6 @@
    {
     "qty": 5,
     "name": "Mountain"
-   }
-  ]
- },
- {
-  "name": "Izzet Wizards",
-  "level": 3,
-  "description": "Dreadhorde Arcanist + Reckless Charge, burn and card flow",
-  "cards": [
-   {
-    "qty": 4,
-    "name": "Soul-Scar Mage"
-   },
-   {
-    "qty": 4,
-    "name": "Ledger Shredder"
-   },
-   {
-    "qty": 4,
-    "name": "Dreadhorde Arcanist"
-   },
-   {
-    "qty": 3,
-    "name": "Adeliz, the Cinder Wind"
-   },
-   {
-    "qty": 3,
-    "name": "Balmor, Battlemage Captain"
-   },
-   {
-    "qty": 4,
-    "name": "Wizard's Lightning"
-   },
-   {
-    "qty": 4,
-    "name": "Reckless Charge"
-   },
-   {
-    "qty": 4,
-    "name": "Consider"
-   },
-   {
-    "qty": 4,
-    "name": "Expressive Iteration"
-   },
-   {
-    "qty": 3,
-    "name": "Play with Fire"
-   },
-   {
-    "qty": 2,
-    "name": "Counterspell"
-   },
-   {
-    "qty": 4,
-    "name": "Steam Vents"
-   },
-   {
-    "qty": 4,
-    "name": "Spirebluff Canal"
-   },
-   {
-    "qty": 3,
-    "name": "Riverglide Pathway"
-   },
-   {
-    "qty": 1,
-    "name": "Otawara, Soaring City"
-   },
-   {
-    "qty": 5,
-    "name": "Island"
-   },
-   {
-    "qty": 4,
-    "name": "Mountain"
-   }
-  ]
- },
- {
-  "name": "Mono-Green Nissa",
-  "level": 3,
-  "description": "Devotion ramp into Nissa planeswalkers and Polukranos",
-  "cards": [
-   {
-    "qty": 4,
-    "name": "Llanowar Elves"
-   },
-   {
-    "qty": 4,
-    "name": "Elvish Mystic"
-   },
-   {
-    "qty": 3,
-    "name": "Fanatic of Rhonas"
-   },
-   {
-    "qty": 4,
-    "name": "Old-Growth Troll"
-   },
-   {
-    "qty": 3,
-    "name": "Polukranos Reborn"
-   },
-   {
-    "qty": 3,
-    "name": "Cavalier of Thorns"
-   },
-   {
-    "qty": 3,
-    "name": "Voracious Hydra"
-   },
-   {
-    "qty": 3,
-    "name": "Nissa, Who Shakes the World"
-   },
-   {
-    "qty": 2,
-    "name": "Nissa, Ascended Animist"
-   },
-   {
-    "qty": 1,
-    "name": "Nissa, Voice of Zendikar"
-   },
-   {
-    "qty": 1,
-    "name": "Ugin, the Ineffable"
-   },
-   {
-    "qty": 1,
-    "name": "Ugin, the Spirit Dragon"
-   },
-   {
-    "qty": 4,
-    "name": "Cultivate"
-   },
-   {
-    "qty": 4,
-    "name": "Nykthos, Shrine to Nyx"
-   },
-   {
-    "qty": 20,
-    "name": "Forest"
-   }
-  ]
- },
- {
-  "name": "Golgari Nissa Control",
-  "level": 3,
-  "description": "Ramp, removal and board wipes into Nissa and big finishers",
-  "cards": [
-   {
-    "qty": 4,
-    "name": "Llanowar Elves"
-   },
-   {
-    "qty": 4,
-    "name": "Elvish Mystic"
-   },
-   {
-    "qty": 3,
-    "name": "Binding the Old Gods"
-   },
-   {
-    "qty": 3,
-    "name": "Glissa Sunslayer"
-   },
-   {
-    "qty": 2,
-    "name": "Grist, the Hunger Tide"
-   },
-   {
-    "qty": 3,
-    "name": "Nissa, Who Shakes the World"
-   },
-   {
-    "qty": 2,
-    "name": "Nissa of Shadowed Boughs"
-   },
-   {
-    "qty": 1,
-    "name": "Nissa, Ascended Animist"
-   },
-   {
-    "qty": 2,
-    "name": "Grave Titan"
-   },
-   {
-    "qty": 1,
-    "name": "Massacre Wurm"
-   },
-   {
-    "qty": 2,
-    "name": "Night's Whisper"
-   },
-   {
-    "qty": 3,
-    "name": "Assassin's Trophy"
-   },
-   {
-    "qty": 2,
-    "name": "Infernal Grasp"
-   },
-   {
-    "qty": 2,
-    "name": "Damnation"
-   },
-   {
-    "qty": 2,
-    "name": "Extinction Event"
-   },
-   {
-    "qty": 4,
-    "name": "Overgrown Tomb"
-   },
-   {
-    "qty": 4,
-    "name": "Woodland Cemetery"
-   },
-   {
-    "qty": 3,
-    "name": "Darkbore Pathway"
-   },
-   {
-    "qty": 2,
-    "name": "Deathcap Glade"
-   },
-   {
-    "qty": 2,
-    "name": "Blooming Marsh"
-   },
-   {
-    "qty": 1,
-    "name": "Llanowar Wastes"
-   },
-   {
-    "qty": 4,
-    "name": "Forest"
-   },
-   {
-    "qty": 4,
-    "name": "Swamp"
    }
   ]
  }

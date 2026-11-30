@@ -423,7 +423,9 @@ test('Nykthos: {T}: {C}; {2},{T}: mana equal to your devotion (no stack), spent 
   assert.equal(s.players[0].pool.G, 1);
 });
 
-test('Mono-Green Nissa: every card in the deck is fully implemented', () => {
-  const missing = db.getDeck('Mono-Green Nissa').cards.filter(c => G.unimplementedText(c.name)).map(c => c.name);
+test('Mono-Green Nissa (parked Level 3 deck): every card of its list is fully implemented', () => {
+  const list = require('../server/engine/data/level3-decks.js').find(d => d.name === 'Mono-Green Nissa').list;
+  const names = [...new Set(list.split('\n').map(l => l.trim().match(/^\d+\s+(.+?)(\s+\([A-Z0-9]+\).*)?$/)).filter(Boolean).map(m => m[1]))];
+  const missing = names.filter(n => G.unimplementedText(n));
   assert.deepEqual(missing, []);
 });

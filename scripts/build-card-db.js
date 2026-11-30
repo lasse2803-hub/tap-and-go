@@ -5,7 +5,9 @@
  *   node scripts/build-card-db.js
  *
  * - Decks: the client's PRESET_DECKS (extracted from index.html — single source of
- *   truth) + server/engine/data/level3-decks.js.
+ *   truth). The Level 3 decks in server/engine/data/level3-decks.js are PARKED (owner's
+ *   decision 2026-11-30): they are not playable and not in decks.json, but their cards stay
+ *   in cards.json because their implementations and tests are kept.
  * - Cards: fetched ONCE from Scryfall's /cards/collection (batched) and written to
  *   server/engine/data/cards.json, trimmed to the fields the engine uses. The engine
  *   reads Scryfall's STRUCTURED fields (keywords, produced_mana, loyalty, ...) — it
@@ -111,8 +113,9 @@ async function fetchCollection(names) {
 }
 
 (async () => {
-  const decks = [...loadPresetDecks(), ...require(path.join(OUT_DIR, 'level3-decks.js'))].map(parseDeck);
-  const names = [...new Set(decks.flatMap(d => d.cards.map(c => c.name)))].sort();
+  const decks = loadPresetDecks().map(parseDeck);
+  const parked = require(path.join(OUT_DIR, 'level3-decks.js')).map(parseDeck); // card data only
+  const names = [...new Set([...decks, ...parked].flatMap(d => d.cards.map(c => c.name)))].sort();
   console.log(`${decks.length} decks, ${names.length} unique cards — fetching from Scryfall…`);
 
   const { found, notFound } = await fetchCollection(names);

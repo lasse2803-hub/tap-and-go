@@ -19,7 +19,7 @@ const life = (s, p) => s.players[p].life;
 // Project legality rule (owner's decision): a card is allowed unless it is BANNED in
 // Historic. "Not legal" in Historic (not on Arena) is fine; other formats don't count.
 test('card db: all decks are 60 cards, every card known and not banned in Historic', () => {
-  assert.ok(db.DECKS.length >= 15);
+  assert.equal(db.DECKS.length, 12, 'the 12 preset decks (Level 3 decks are parked)');
   for (const d of db.DECKS) {
     assert.equal(d.cards.reduce((n, c) => n + c.qty, 0), 60, d.name);
     for (const c of d.cards) {
@@ -375,7 +375,7 @@ test('engine rejects illegal actions instead of corrupting state', () => {
 // ─── Whole games ─────────────────────────────────────────────────────────────
 test('sim: games are deterministic per seed', () => {
   const run = () => {
-    const s = runGame({ decks: ['Gruul Dinosaurs', 'Golgari Nissa Control'], seed: 99, policies: ['sensible', 'chaos'] });
+    const s = runGame({ decks: ['Gruul Dinosaurs', 'Black Devotion'], seed: 99, policies: ['sensible', 'chaos'] });
     return JSON.stringify({ w: s.winner, t: s.turn, l: s.players.map(p => p.life), a: s.stats.actions, bf: s.battlefield.map(c => c.name) });
   };
   assert.equal(run(), run());

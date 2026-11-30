@@ -4,7 +4,7 @@
  * Pure game logic: no sockets, no UI, no randomness except the seeded RNG stored in
  * the state. The state is plain JSON (serializable, replayable from its seed).
  *
- *   const s = createGame({ decks: ['Red Aggro', 'Golgari Nissa Control'], seed: 7 });
+ *   const s = createGame({ decks: ['Red Aggro', 'Blue Control'], seed: 7 });
  *   while (!s.over) applyAction(s, chooseFrom(legalActions(s)));
  *
  * Every step waits for a DECISION (s.pending = { player, kind }):

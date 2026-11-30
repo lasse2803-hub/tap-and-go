@@ -27,7 +27,15 @@ code, and whole games playable — and testable — without a browser.
 | `sim.js` | Plays N games across all deck pairings, checks invariants, reports failures and the unimplemented-card backlog. |
 | `testkit.js` | Builds exact board states for rules scenario tests. |
 | `rng.js` | Seeded PRNG stored in the game state → every game replays exactly from its seed. |
-| `data/` | `cards.json` + `decks.json` (generated), `level3-decks.js` (source). |
+| `data/` | `cards.json` + `decks.json` (generated), `level3-decks.js` (parked Level 3 decks — card data only). |
+
+## Deck pool
+
+The game's decks are the 12 client presets (`PRESET_DECKS` in `client/public/index.html`).
+**The Level 3 decks (Izzet Wizards, Mono-Green Nissa, Golgari Nissa Control) are parked**
+(owner's decision 2026-11-30): not playable, not in `decks.json`, not simulated. Their
+lists stay in `data/level3-decks.js` and their cards in `cards.json`, so cards already
+implemented for them (Mono-Green Nissa) and their tests are kept.
 
 ## Card legality rule
 
@@ -97,10 +105,10 @@ the entry shape.
 | Red Aggro | ✅ 12/12 cards — `test/engine.redaggro.test.js` |
 | White Knight | ✅ 13/13 cards — `test/engine.whiteknight.test.js` |
 | Black Devotion | ✅ 14/14 cards — `test/engine.blackdevotion.test.js` |
-| Mono-Green Nissa | ✅ 15/15 cards — `test/engine.monogreen.test.js` (Nissa of Shadowed Boughs replaced by Nissa, Voice of Zendikar: color rule) |
+| Mono-Green Nissa (Level 3, parked) | ✅ 15/15 cards — `test/engine.monogreen.test.js` (Nissa of Shadowed Boughs replaced by Nissa, Voice of Zendikar: color rule) |
 | Green Power | ✅ 13/13 cards — `test/engine.greenpower.test.js` |
 | Blue Control | ✅ 12/12 cards — `test/engine.bluecontrol.test.js` |
-| other 9 decks | backlog (see `npm run sim`) |
+| other 7 preset decks | backlog (see `npm run sim`) |
 
 Engine machinery added for Red Aggro (reused by every later deck):
 triggered abilities on the stack (APNAP order, targets chosen when put on the stack,

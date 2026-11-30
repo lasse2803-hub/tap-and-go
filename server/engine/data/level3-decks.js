@@ -1,7 +1,8 @@
 /**
- * Level 3 decks designed in chat (2026-07). Not yet in the client's PRESET_DECKS —
- * they live here so the engine simulator covers them. Same list format as the
- * client presets. Final versions: Izzet without The Royal Scions (+4 Reckless
+ * Level 3 decks designed in chat (2026-07). PARKED (owner's decision 2026-11-30): not part
+ * of the game for now — not in decks.json, the simulator or deck selection. Their cards stay
+ * in cards.json (the build script reads this file for card data only) so the implemented
+ * cards and their tests are kept. Same list format as the client presets. Final versions: Izzet without The Royal Scions (+4 Reckless
  * Charge), Mono-Green with Fanatic of Rhonas (not Karametra's Acolyte) and Nissa, Voice of
  * Zendikar (2026-11-27: replaced Nissa of Shadowed Boughs — it needs {B}, which a mono-green
  * deck can't make; every card must be castable with its own deck's mana), Golgari
