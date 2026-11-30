@@ -99,7 +99,8 @@ the entry shape.
 | Black Devotion | ✅ 14/14 cards — `test/engine.blackdevotion.test.js` |
 | Mono-Green Nissa | ✅ 15/15 cards — `test/engine.monogreen.test.js` (Nissa of Shadowed Boughs replaced by Nissa, Voice of Zendikar: color rule) |
 | Green Power | ✅ 13/13 cards — `test/engine.greenpower.test.js` |
-| other 10 decks | backlog (see `npm run sim`) |
+| Blue Control | ✅ 12/12 cards — `test/engine.bluecontrol.test.js` |
+| other 9 decks | backlog (see `npm run sim`) |
 
 Engine machinery added for Red Aggro (reused by every later deck):
 triggered abilities on the stack (APNAP order, targets chosen when put on the stack,
@@ -167,6 +168,26 @@ Added for Green Power:
 - Look at the top N, put some onto the battlefield, the rest on the bottom (Collected
   Company).
 
+Added for Blue Control:
+- **Stack objects have ids** (`sid`): spells and abilities can be targeted (`'spell'` target
+  kind), countered (`fx.counter`, respecting "can't be countered") or returned to hand. The
+  item that is resolving is tracked by id, so spells cast during a resolution (Jace −8)
+  wait above it correctly.
+- **"Counter unless that player pays {N}"**: the spell's controller decides (Make
+  Disappear, ward).
+- **Casualty N**: sacrifice a creature with power N+ as an additional cost; a reflexive
+  trigger copies the spell and its controller may choose new targets for the copy. Copies
+  are not cards and cease to exist when they leave the stack.
+- **Flashback** (exiled whenever it leaves the stack) and **mana spent to cast**
+  (Memory Deluge: 4, 7 with flashback, more with Thalia).
+- **Surveil**, **cycling** (activated from the hand, "when you cycle" triggers from the
+  graveyard), cast triggers that know the spell's mana value incl. X (Shark Typhoon).
+- **Ward {N}** on an animated land, "becomes the target" now also for abilities.
+- **"Until your next turn, whenever …"** effects (Jace +1), "can block only creatures
+  with flying", and abilities that belong to an emblem or effect rather than the card
+  (`detached` — fixes Garruk, Unleashed's emblem ability firing from Garruk himself).
+- **Casting without paying its mana cost during a resolution** (Jace −8), either face.
+
 ### Known simplifications
 
 - Cards outside finished decks: only their keywords and P/T work. The simulator lists
@@ -181,8 +202,8 @@ Added for Green Power:
   same target as their source (Ragavan, Goblin tokens) or the defending player
   (Phoenix Chick).
 - X is chosen as the maximum affordable when listed by `legalActions` (any X is
-  accepted by `applyAction`). Cards put on the bottom "in any order" (Collected Company)
-  keep their library order. Damage-assignment order follows the block order.
+  accepted by `applyAction`). Cards put on the bottom "in any order" (Collected Company,
+  Impulse, Jace −2) keep their library order. Damage-assignment order follows the block order.
 
 ## Roadmap
 

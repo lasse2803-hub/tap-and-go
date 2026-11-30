@@ -22,7 +22,7 @@
  * card throws instead of silently computing a wrong answer.
  */
 const db = require('./cardDb');
-const { parseCost, solvePayment, emptyPool, POOL_COLORS } = require('./mana');
+const { parseCost, solvePayment, totalMana, emptyPool, POOL_COLORS } = require('./mana');
 const R = require('./rng');
 const IMPLS = require('./cards');
 
@@ -173,6 +173,16 @@ const BUILTIN = {
   blitzDraw: { kind: 'trigger', on: 'dies', self: true, resolve: (fx, ctx) => fx.draw(ctx.controller, 1) },
   // … and is sacrificed at the beginning of the next end step.
   blitzSacrifice: { kind: 'delayed', resolve: (fx, ctx) => fx.sacrificeIfSame(ctx.ev.cardId, ctx.ev.oid) },
+  // Casualty: "When you do [sacrifice], copy this spell and you may choose new targets for the copy."
+  casualty: {
+    kind: 'trigger', on: 'casualty', // reflexive: queued by the cast itself, never by an event
+    resolve: (fx, ctx) => fx.copySpell(ctx.ev.spell),
+  },
+};
+
+/** Continuations of engine-level decisions (fx.copySpell), named '#name' in s.suspended.cont. */
+const ENGINE_CONTINUATIONS = {
+  copyTargets: (s, ctx, targets) => putCopy(s, ctx.controller, ctx.data, targets),
 };
 
 /** Double-faced cards: abilities marked face: 'back' work only while transformed, others only before. */
@@ -198,7 +208,7 @@ function abilitiesOf(c) {
   const impl = implOf(c);
   if (impl && impl.abilities) {
     for (const [k, a] of Object.entries(impl.abilities)) {
-      if (a.kind === 'trigger' && !a.granted && (a.zone || 'battlefield') === 'battlefield' && abilityActive(c, a)) keys.push(`${prefixOf(c)}#${k}`);
+      if (a.kind === 'trigger' && !a.granted && !a.detached && (a.zone || 'battlefield') === 'battlefield' && abilityActive(c, a)) keys.push(`${prefixOf(c)}#${k}`);
     }
   }
   for (const m of modsOf(c)) for (const g of m.grant || []) keys.push(g);
@@ -232,7 +242,7 @@ function blankState(seed) {
       landsPlayed: 0, mulligans: 0, kept: false, drewFromEmpty: false, lostLifeThisTurn: false, permanentLeftThisTurn: false,
       pool: emptyPool(), emblems: [], cardCount: 0 })),
     battlefield: [], stack: [], combat: null, pending: null,
-    triggerQueue: [], delayed: [], suspended: null, resumePriority: null, noPrevention: false, preventCombatDamage: false,
+    triggerQueue: [], delayed: [], timedTriggers: [], suspended: null, resumePriority: null, noPrevention: false, preventCombatDamage: false,
     over: false, winner: null, reason: null, firstPlayer: 0, nextId: 1,
     stats: { actions: 0, casts: {}, resolvedWithoutImpl: {}, enteredWithoutImpl: {} },
   };
@@ -403,6 +413,13 @@ function emit(s, ev) {
       s.triggerQueue.push({ key, sourceId: null, sourceOid: null, sourceName: `${key.split('#')[0]} emblem`, controller: p, ev: { ...ev } });
     }
   }
+  // Effects that create a triggered ability for a while (Jace +1: "until your next turn, whenever …").
+  for (const e of s.timedTriggers) {
+    const ab = lookup(e.key);
+    if (ab.on !== ev.type) continue;
+    if (ab.match && !ab.match(s, ev, { id: null, controller: e.controller, owner: e.controller }, helpers(s))) continue;
+    s.triggerQueue.push({ key: e.key, sourceId: null, sourceOid: null, sourceName: e.key.split('#')[0], controller: e.controller, ev: { ...ev } });
+  }
   for (const p of [0, 1]) {
     for (const c of s.players[p].graveyard) {
       const impl = IMPLS[c.name];
@@ -429,9 +446,18 @@ function placeTriggers(s) {
       return false;
     }
     s.triggerQueue.shift();
-    s.stack.push(abilityItem(s, t, choices[0]));
+    emitTargeted(s, pushStack(s, abilityItem(s, t, choices[0])));
   }
   return true;
+}
+/** Every stack object gets an id (sid): spells and abilities can be targeted and countered. */
+function pushStack(s, item) { item.sid = `s${s.nextId++}`; s.stack.push(item); return item; }
+const stackItem = (s, sid) => s.stack.find(i => i.sid === sid) || null;
+/** "Becomes the target of a spell or ability" (Bonecrusher Giant, ward). */
+function emitTargeted(s, item) {
+  for (const t of item.targets || []) {
+    if (t && t.kind === 'perm') emit(s, { type: 'becomesTarget', targetId: t.id, bySpell: item.kind === 'spell', spellController: item.controller, controller: item.controller, stackId: item.sid });
+  }
 }
 const abilityItem = (s, t, choice) => ({ kind: 'ability', key: t.key, sourceId: t.sourceId, sourceOid: t.sourceOid, sourceName: t.sourceName, controller: t.controller, targets: lockTargets(s, choice.targets), mode: choice.mode, ev: t.ev });
 
@@ -454,6 +480,7 @@ const TARGET_KINDS = {
   creatureYouDontControl: { perm: (s, c, ctrl) => isType(c, 'Creature', s) && c.controller !== ctrl },
   creatureOrPlaneswalker: { perm: (s, c) => isType(c, 'Creature', s) || isType(c, 'Planeswalker', s) },
   playerOrPlaneswalker: { players: true, perm: (s, c) => isType(c, 'Planeswalker', s) },
+  spell: { spell: (s, it) => it.kind === 'spell' },
 };
 function normSpec(e) {
   if (typeof e !== 'string') return e;
@@ -476,6 +503,11 @@ function isTargetLegal(s, caster, entry, t, sourceId) {
     if (t.oid !== undefined && c.oid !== t.oid) return false; // 400.7: it left and came back — a new object
     if (c.controller !== caster && hasKw(c, 'hexproof')) return false;
     return !!spec.perm(s, c, caster, sourceId, helpers(s));
+  }
+  if (t.kind === 'spell') { // a spell (or ability) on the stack; a spell can't target itself
+    if (!spec.spell) return false;
+    const it = stackItem(s, t.id);
+    return !!it && !(it.card && it.card.id === sourceId) && !!spec.spell(s, it, caster, sourceId, helpers(s));
   }
   if (t.kind === 'card') {
     if (!spec.card) return false;
@@ -500,6 +532,7 @@ function legalTargets(s, caster, entry, sourceId) {
   if (spec.players) for (const p of [0, 1]) { const t = { kind: 'player', player: p }; if (isTargetLegal(s, caster, entry, t, sourceId)) out.push(t); }
   if (spec.perm) for (const c of s.battlefield) { const t = { kind: 'perm', id: c.id }; if (isTargetLegal(s, caster, entry, t, sourceId)) out.push(t); }
   if (spec.card) for (const p of [0, 1]) for (const c of s.players[p].graveyard) { const t = { kind: 'card', id: c.id }; if (isTargetLegal(s, caster, entry, t, sourceId)) out.push(t); }
+  if (spec.spell) for (const it of s.stack) { const t = { kind: 'spell', id: it.sid }; if (isTargetLegal(s, caster, entry, t, sourceId)) out.push(t); }
   return out;
 }
 
@@ -536,7 +569,7 @@ function allTargetsIllegal(s, controller, specList, targets, sourceId) {
 }
 
 // ─── Effects API for card implementations (./cards) ──────────────────────────
-const plainCtx = (ctx) => ({ controller: ctx.controller, sourceId: ctx.sourceId, sourceOid: ctx.sourceOid || null, sourceName: ctx.sourceName, targets: ctx.targets, ev: ctx.ev || null, x: ctx.x || 0, data: ctx.data || null });
+const plainCtx = (ctx) => ({ controller: ctx.controller, sourceId: ctx.sourceId, sourceOid: ctx.sourceOid || null, sourceName: ctx.sourceName, targets: ctx.targets, ev: ctx.ev || null, x: ctx.x || 0, manaSpent: ctx.manaSpent || 0, data: ctx.data || null });
 
 /**
  * Delayed triggers. 'endCombat' fires at the next end of combat; 'end' at the beginning of
@@ -570,7 +603,7 @@ function sameObject(s, id, oid) {
 }
 
 function makeFx(s, key, ctx) {
-  const suspend = (pending, cont) => { s.pending = pending; s.suspended = { key, cont: cont || null, ctx: plainCtx(ctx) }; };
+  const suspend = (pending, cont) => { s.pending = pending; s.suspended = { key, sid: s.resolvingSid, cont: cont || null, ctx: plainCtx(ctx) }; };
   const createToken = (p, def, opts = {}) => {
     const { name, ...rest } = def;
     const t = { id: `t${s.nextId++}`, name, owner: p, controller: p, token: rest, tapped: false, sick: false, damage: 0, deathtouched: false, counters: {}, mods: [] };
@@ -714,6 +747,64 @@ function makeFx(s, key, ctx) {
       s.players[p].exile.push(c);
       return c.id;
     },
+    /** Return a permanent to its owner's hand (tokens cease to exist). */
+    bounce: (id) => { if (find(s, id)) leaveBattlefield(s, id, 'hand'); },
+    /** A spell or ability on the stack (by sid), or null. */
+    stackItem: (sid) => stackItem(s, sid),
+    /** Counter a spell or ability. Returns false if it's gone or can't be countered. */
+    counter: (sid) => {
+      const it = stackItem(s, sid);
+      if (!it || (it.kind === 'spell' && staticOf(it.card).cantBeCountered)) return false;
+      removeFromStack(s, it, 'graveyard');
+      return true;
+    },
+    /** Return a spell to its owner's hand (Hullbreaker Horror). A copy ceases to exist. */
+    spellToHand: (sid) => { const it = stackItem(s, sid); if (it && it.kind === 'spell') removeFromStack(s, it, 'hand'); },
+    /** Copy a spell (snapshot from the cast) onto the stack; its controller may choose new targets. */
+    copySpell: (snap) => {
+      const f = faceInfo({ name: snap.name }, snap.face, null);
+      const spec = (f.impl && f.impl.targets) || [];
+      const data = { ...snap, copyId: `cp${s.nextId++}` };
+      if (!spec.length) { putCopy(s, ctx.controller, data, []); return; }
+      const keep = snap.targets.map(t => (t ? { ...t } : null));
+      const options = [keep, ...targetCombos(s, ctx.controller, spec, data.copyId)
+        .filter(ts => JSON.stringify(ts.map(t => t && { kind: t.kind, id: t.id, player: t.player })) !== JSON.stringify(keep.map(t => t && { kind: t.kind, id: t.id, player: t.player })))];
+      suspend({ player: ctx.controller, kind: 'choice', options, prompt: 'Targets for the copy (first = keep)' }, '#copyTargets');
+      s.suspended.ctx.data = data;
+    },
+    /** "Until your next turn, whenever …": a triggered ability that lasts until p's next turn. */
+    timedTrigger: (abilityKey) => s.timedTriggers.push({ key: abilityKey, controller: ctx.controller, createdTurn: s.turn }),
+    /** Surveil n: look at the top n, put any of them into the graveyard. Then holder[cont](). LAST call. */
+    surveil: (p, n, cont) => {
+      const cards = s.players[p].library.slice(0, n).map(c => c.id);
+      if (cards.length) suspend({ player: p, kind: 'surveil', cards }, cont || null);
+      else if (cont) lookup(key)[cont](fx, ctx, null);
+    },
+    /** Put cards (ids) from p's library on the bottom in a random order. */
+    bottomRandom: (p, ids) => {
+      const lib = s.players[p].library;
+      const cards = ids.map(id => lib.find(c => c.id === id)).filter(Boolean);
+      for (const c of cards) lib.splice(lib.indexOf(c), 1);
+      R.shuffle(s, cards);
+      lib.push(...cards);
+    },
+    /** Ways to cast `card` without paying its mana cost right now: [{ face, targets }]. */
+    freeCastOptions: (cardId) => {
+      const f0 = findAnywhere(s, cardId);
+      if (!f0) return [];
+      const card = f0.card, out = [];
+      if (baseChar(card).is('Land')) return out;
+      for (const face of ['main', ...(baseChar(card).adventure ? ['adventure'] : [])]) {
+        const f = faceInfo(card, face, null);
+        for (const targets of targetCombos(s, ctx.controller, f.impl && f.impl.targets, card.id)) out.push({ face, targets });
+      }
+      return out;
+    },
+    /** Cast a card (from wherever it is) without paying its mana cost, during resolution. */
+    castFree: (cardId, face, targets) => {
+      const f0 = findAnywhere(s, cardId);
+      if (f0) putSpellOnStack(s, ctx.controller, f0.card, { face, targets, x: 0 });
+    },
     /** The source permanent, if it is still the same object on the battlefield (else null). */
     sourcePermanent: () => sameObject(s, ctx.sourceId, ctx.sourceOid),
     link: (id, data) => { const c = find(s, id); if (c) c.linked = data; },
@@ -724,7 +815,10 @@ function makeFx(s, key, ctx) {
       if (cards.length) suspend({ player: p, kind: 'scry', cards }, null);
     },
     /** Ask a choice; answer goes to holder[contName](fx, ctx, option). Must be LAST in resolve(). */
-    ask: (p, options, contName, prompt) => suspend({ player: p, kind: 'choice', options, prompt: prompt || '' }, contName),
+    ask: (p, options, contName, prompt, data) => {
+      suspend({ player: p, kind: 'choice', options, prompt: prompt || '' }, contName);
+      if (data !== undefined) s.suspended.ctx.data = data;
+    },
   };
   return fx;
 }
@@ -820,6 +914,7 @@ const sorceryTiming = (s, p) => p === s.active && isMain(s) && s.stack.length ==
 const ALT_CONDITIONS = {
   spectacle: (s, p) => s.players[1 - p].lostLifeThisTurn, // an opponent lost life this turn
   blitz: () => true,                                      // haste, dies → draw, sacrificed at next end step
+  flashback: () => true,                                  // from the graveyard; exiled when it leaves the stack
 };
 
 /** Alternative costs usable for a card cast from `zone` (altCosts[].zones defaults to hand/exile). */
@@ -894,10 +989,18 @@ function castOptions(s, p, src) {
       const extra = costDelta(s, p, f);
       const x = parseCost(f.cost, 0).hasX ? maxX(s, p, f.cost, extra) : 0;
       if (x < 0 || !payCost(s, p, f.cost, x, undefined, extra)) continue;
-      for (const targets of targetCombos(s, p, f.impl && f.impl.targets, card.id)) out.push({ face, alt, targets, x });
+      const cas = face === 'main' ? [null, ...casualtyOptions(s, p, card)] : [null];
+      for (const targets of targetCombos(s, p, f.impl && f.impl.targets, card.id)) for (const casualty of cas) out.push({ face, alt, targets, x, casualty });
     }
   }
   return out;
+}
+
+/** Casualty N: creatures p may sacrifice as the spell's additional cost (power N or greater). */
+function casualtyOptions(s, p, card) {
+  const n = (IMPLS[card.name] || {}).casualty;
+  if (!n) return [];
+  return s.battlefield.filter(c => c.controller === p && isType(c, 'Creature', s) && powerOf(s, c) >= n).map(c => c.id);
 }
 
 /** "Remove N counters from among creatures you control": every way to pick them. */
@@ -978,6 +1081,7 @@ function activationOptions(s, p) {
   };
   for (const c of s.battlefield) if (c.controller === p) consider(c, 'battlefield');
   for (const c of s.players[p].graveyard) consider(c, 'graveyard'); // e.g. eternalize
+  for (const c of s.players[p].hand) consider(c, 'hand');           // e.g. cycling
   return out;
 }
 
@@ -997,6 +1101,7 @@ function eligibleBlockers(s) {
 
 function canBlock(blocker, attacker, s) {
   if (hasKw(attacker, 'flying') && !hasKw(blocker, 'flying') && !hasKw(blocker, 'reach')) return false;
+  if (staticOf(blocker).blocksOnlyFlyers && !hasKw(attacker, 'flying')) return false; // Brazen Borrower
   const st = staticOf(attacker); // e.g. Steel Leaf Champion: "can't be blocked by creatures with power 2 or less"
   if (st.cantBeBlockedBy) { needState(s, attacker, 'blocking restriction'); if (st.cantBeBlockedBy(s, attacker, blocker, helpers(s))) return false; }
   return true;
@@ -1137,6 +1242,7 @@ function runStep(s) {
     const a = s.active;
     switch (s.step) {
       case 'untap':
+        s.timedTriggers = s.timedTriggers.filter(e => !(e.controller === a && e.createdTurn < s.turn)); // "until your next turn"
         for (const c of s.battlefield) {
           if (c.controller !== a) continue;
           c.sick = false;
@@ -1188,6 +1294,7 @@ function runStep(s) {
         s.preventCombatDamage = false;
         s.combat = null;
         emptyPools(s);
+        s.handAtTurnEnd = s.players[a].hand.length; // checked by the invariants (cleanup discard happened)
         s.active = 1 - a;
         s.turn += 1;
         s.step = 'untap';
@@ -1220,17 +1327,56 @@ function startFirstTurn(s) {
 }
 
 // ─── Stack resolution ────────────────────────────────────────────────────────
-function finishSpell(s, item, resolved) {
-  s.stack.pop();
+/** A spell or ability leaves the stack: spells go to `zone` (flashback → exile; a copy ceases to exist). */
+function removeFromStack(s, item, zone) {
+  const i = s.stack.indexOf(item);
+  if (i !== -1) s.stack.splice(i, 1);
+  if (item.kind !== 'spell' || item.copy) return;
   const card = item.card;
   resetCard(card);
-  if (item.face === 'adventure' && resolved) { card.onAdventure = true; s.players[card.owner].exile.push(card); }
-  else s.players[card.owner].graveyard.push(card);
+  if (item.alt === 'flashback') s.players[card.owner].exile.push(card); // "then exile it" — wherever it would go
+  else s.players[card.owner][zone].push(card);
+}
+
+function finishSpell(s, item, resolved) {
+  if (item.face === 'adventure' && resolved && !item.copy && item.alt !== 'flashback') {
+    s.stack.splice(s.stack.indexOf(item), 1);
+    resetCard(item.card);
+    item.card.onAdventure = true;
+    s.players[item.card.owner].exile.push(item.card);
+  } else removeFromStack(s, item, 'graveyard');
+}
+
+/** Spell's mana value on the stack: X counts (Shark Typhoon). */
+function spellMv(card, face, x) {
+  const ch = baseChar(card);
+  if (face === 'adventure') return totalMana(parseCost(ch.adventure.manaCost, 0));
+  return ch.cmc + x * ((ch.manaCost || '').match(/\{X\}/g) || []).length;
+}
+
+/** Put a spell on the stack as cast by p (also used for "cast without paying"). */
+function putSpellOnStack(s, p, card, { face = 'main', alt = null, targets = [], x = 0, phyrexianLife = 0, manaSpent = 0 }) {
+  removeFromZone(s, card);
+  delete card.playable; delete card.onAdventure;
+  card.controller = p;
+  const item = pushStack(s, { kind: 'spell', card, controller: p, face, alt, targets: lockTargets(s, targets), x, phyrexianLife, manaSpent });
+  s.stats.casts[card.name] = (s.stats.casts[card.name] || 0) + 1;
+  const f = faceInfo(card, face, alt);
+  emit(s, { type: 'cast', player: p, cardId: card.id, noncreature: !f.types.includes('Creature'), mv: spellMv(card, face, x), stackId: item.sid });
+  emitTargeted(s, item);
+  return item;
+}
+
+/** A copy of a spell on the stack (not cast). */
+function putCopy(s, p, data, targets) {
+  const card = { id: data.copyId, name: data.name, owner: p, controller: p, copy: true, tapped: false, sick: false, damage: 0, deathtouched: false, counters: {}, mods: [] };
+  emitTargeted(s, pushStack(s, { kind: 'spell', card, controller: p, face: data.face, alt: null, targets: lockTargets(s, targets), x: data.x || 0, copy: true, manaSpent: 0 }));
 }
 
 /** Resolve the top item. Returns false if resolution paused for a decision. */
 function resolveTop(s) {
   const item = s.stack[s.stack.length - 1];
+  s.resolvingSid = item.sid;
   if (item.kind === 'ability') {
     const ab0 = lookup(item.key);
     const ab = item.mode !== undefined ? ab0.modes[item.mode] : ab0; // "choose one": the chosen mode
@@ -1240,13 +1386,13 @@ function resolveTop(s) {
       ab.resolve(makeFx(s, item.key, ctx), ctx);
     }
     if (s.suspended) return false;
-    s.stack.pop();
+    removeFromStack(s, item);
     return true;
   }
   const card = item.card;
   const f = faceInfo(card, item.face, null);
   if (f.permanent && item.face !== 'adventure') {
-    s.stack.pop();
+    s.stack.splice(s.stack.indexOf(item), 1);
     const opts = {};
     if (staticOf(card).entersWithXCounters && item.x) opts.counters = { '+1/+1': item.x }; // "enters with X +1/+1 counters"
     if (hasKw(card, 'compleated') && item.phyrexianLife) opts.loyaltyDelta = -2 * item.phyrexianLife; // two fewer per {P} paid with life
@@ -1263,7 +1409,7 @@ function resolveTop(s) {
     fizzled = allTargetsIllegal(s, item.controller, f.impl.targets || [], item.targets, card.id);
     if (!fizzled) {
       const key = `${card.name}#${item.face === 'adventure' ? 'adventure' : 'spell'}`;
-      const ctx = { controller: item.controller, sourceId: card.id, sourceOid: null, sourceName: card.name, targets: item.targets, ev: null, x: item.x || 0, source: card };
+      const ctx = { controller: item.controller, sourceId: card.id, sourceOid: null, sourceName: card.name, targets: item.targets, ev: null, x: item.x || 0, manaSpent: item.manaSpent || 0, source: card };
       f.impl.resolve(makeFx(s, key, ctx), ctx);
     }
   } else {
@@ -1282,11 +1428,12 @@ function continueResolution(s, answer) {
   if (sus.cont) {
     const ctx = { ...sus.ctx };
     ctx.source = sourceRef(s, ctx);
-    lookup(sus.key)[sus.cont](makeFx(s, sus.key, ctx), ctx, answer);
+    if (sus.cont.startsWith('#')) ENGINE_CONTINUATIONS[sus.cont.slice(1)](s, ctx, answer);
+    else lookup(sus.key)[sus.cont](makeFx(s, sus.key, ctx), ctx, answer);
   }
   if (s.suspended || s.over) return;
-  const item = s.stack[s.stack.length - 1];
-  if (item.kind === 'ability') s.stack.pop(); else finishSpell(s, item, true);
+  const item = stackItem(s, sus.sid); // the item that was resolving (spells may have been put above it)
+  if (item) { if (item.kind === 'ability') removeFromStack(s, item); else finishSpell(s, item, true); }
   givePriority(s, s.active);
 }
 
@@ -1317,6 +1464,8 @@ function legalActions(s) {
       return pend.options.map(option => ({ type: 'choose', player: p, option }));
     case 'scry':
       return [{ type: 'scry', player: p, template: true, cards: pend.cards.slice() }];
+    case 'surveil':
+      return [{ type: 'surveil', player: p, template: true, cards: pend.cards.slice() }];
     case 'chooseCards':
       return [{ type: 'chooseCards', player: p, template: true, options: pend.options.slice(), min: pend.min, max: pend.max, pick: pend.pick }];
     case 'priority': {
@@ -1327,6 +1476,7 @@ function legalActions(s) {
           const a = { type: 'cast', player: p, cardId: src.card.id, targets: o.targets, x: o.x };
           if (o.face !== 'main') a.face = o.face;
           if (o.alt) a.alt = o.alt;
+          if (o.casualty) a.casualty = o.casualty;
           acts.push(a);
         }
       }
@@ -1364,8 +1514,8 @@ function validateTargets(s, p, spec, targets, label, sourceId) {
   for (let i = 0; i < targets.length; i++) for (let j = i + 1; j < targets.length; j++) if (sameTarget(targets[i], targets[j])) fail('same target chosen twice');
 }
 
-function removeFromZone(s, p, card) {
-  for (const z of ['hand', 'exile', 'graveyard']) {
+function removeFromZone(s, card) {
+  for (const p of [0, 1]) for (const z of ['hand', 'exile', 'graveyard', 'library']) {
     const i = s.players[p][z].indexOf(card);
     if (i !== -1) { s.players[p][z].splice(i, 1); return; }
   }
@@ -1414,14 +1564,15 @@ function applyAction(s, action) {
         && (o.mode === undefined ? action.mode === undefined : o.mode === action.mode));
       if (!chosen) fail('not one of the offered target choices');
       const t = s.triggerQueue.shift();
-      s.stack.push(abilityItem(s, t, chosen));
+      emitTargeted(s, pushStack(s, abilityItem(s, t, chosen)));
       s.pending = null;
       givePriority(s, s.resumePriority);
       return s;
     }
     case 'choice': {
-      if (action.type !== 'choose' || !pend.options.includes(action.option)) fail('not one of the offered options');
-      continueResolution(s, action.option);
+      const opt = action.type === 'choose' ? pend.options.find(o => JSON.stringify(o) === JSON.stringify(action.option)) : undefined;
+      if (opt === undefined) fail('not one of the offered options');
+      continueResolution(s, opt);
       return s;
     }
     case 'chooseCards': {
@@ -1442,6 +1593,18 @@ function applyAction(s, action) {
       const byId = (id) => looked.find(c => c.id === id);
       lib.unshift(...top.map(byId));
       lib.push(...bottom.map(byId));
+      continueResolution(s, null);
+      return s;
+    }
+    case 'surveil': {
+      if (action.type !== 'surveil') fail('expected surveil');
+      const top = action.top || [], gy = action.graveyard || [];
+      const all = [...top, ...gy];
+      if (all.length !== pend.cards.length || new Set(all).size !== all.length || !all.every(id => pend.cards.includes(id))) fail('surveil must place each looked-at card exactly once');
+      const looked = P.library.splice(0, pend.cards.length);
+      const byId = (id) => looked.find(c => c.id === id);
+      P.library.unshift(...top.map(byId));
+      P.graveyard.push(...gy.map(byId));
       continueResolution(s, null);
       return s;
     }
@@ -1498,7 +1661,7 @@ function applyAction(s, action) {
       if (action.type === 'playLand') {
         const src = castSources(s, p).find(x => x.card.id === action.cardId);
         if (!src || !canPlayLand(s, p, src)) fail('cannot play that land now');
-        removeFromZone(s, p, src.card);
+        removeFromZone(s, src.card);
         P.landsPlayed += 1;
         enterBattlefield(s, src.card, p);
         s.passes = 0;
@@ -1524,18 +1687,22 @@ function applyAction(s, action) {
         if (x > 0 && !parseCost(f.cost, 0).hasX) fail('X given for a spell without X');
         const targets = action.targets || [];
         validateTargets(s, p, (f.impl && f.impl.targets) || [], targets, f.name, card.id);
-        const pay = payCost(s, p, f.cost, x, undefined, costDelta(s, p, f));
+        const casualty = action.casualty || null; // additional cost: sacrifice a creature with power N+
+        if (casualty && (face !== 'main' || !casualtyOptions(s, p, card).includes(casualty))) fail('invalid casualty');
+        const delta = costDelta(s, p, f);
+        const pay = payCost(s, p, f.cost, x, casualty || undefined, delta);
         if (!pay) fail(`cannot pay for ${f.name}`);
         applyPayment(s, p, pay);
         loseLife(s, p, f.life); // "pay N life" in an alternative cost (blitz)
-        removeFromZone(s, p, card);
-        delete card.playable; delete card.onAdventure;
-        card.controller = p;
-        s.stack.push({ kind: 'spell', card, controller: p, face, alt, targets: lockTargets(s, targets), x, phyrexianLife: pay.life / 2 });
-        s.stats.casts[card.name] = (s.stats.casts[card.name] || 0) + 1;
+        if (casualty) leaveBattlefield(s, casualty, 'graveyard');
+        const spent = parseCost(f.cost, x);
+        spent.generic = Math.max(0, spent.generic + delta);
+        const item = putSpellOnStack(s, p, card, { face, alt, targets, x, phyrexianLife: pay.life / 2, manaSpent: totalMana(spent) - pay.life / 2 });
+        if (casualty) {
+          s.triggerQueue.push({ key: '#casualty', sourceId: card.id, sourceOid: null, sourceName: card.name, controller: p,
+            ev: { type: 'casualty', spell: { name: card.name, face, targets: item.targets.map(t => (t ? { ...t } : null)), x } } });
+        }
         s.passes = 0;
-        emit(s, { type: 'cast', player: p, cardId: card.id, noncreature: !f.types.includes('Creature') });
-        for (const t of targets) if (t && t.kind === 'perm') emit(s, { type: 'becomesTarget', targetId: t.id, bySpell: true, spellController: p });
         givePriority(s, p);
         return s;
       }
@@ -1558,6 +1725,7 @@ function applyAction(s, action) {
       if (action.type === 'activate') {
         let c = find(s, action.cardId), zone = 'battlefield';
         if (!c) { c = P.graveyard.find(x => x.id === action.cardId); zone = 'graveyard'; }
+        if (!c) { c = P.hand.find(x => x.id === action.cardId); zone = 'hand'; }
         if (!c || (zone === 'battlefield' && c.controller !== p)) fail('not your permanent');
         const entry = activatedOf(s, c, zone).find(e => e.ability === action.ability);
         if (!entry) fail('no such activated ability');
@@ -1591,7 +1759,10 @@ function applyAction(s, action) {
         const item = { kind: 'ability', key: entry.key, sourceId: c.id, sourceOid: c.oid || null, sourceName: c.name, controller: p, targets: lockTargets(s, targets), ev, x };
         if (a.sacrifice) leaveBattlefield(s, c.id, 'graveyard');
         if (a.exileSelf) { P.graveyard.splice(P.graveyard.indexOf(c), 1); P.exile.push(c); } // e.g. eternalize
-        s.stack.push(item);
+        if (a.discardSelf) { P.hand.splice(P.hand.indexOf(c), 1); P.graveyard.push(c); }     // e.g. cycling
+        pushStack(s, item);
+        emitTargeted(s, item);
+        if (a.cycling) emit(s, { type: 'cycle', player: p, cardId: c.id, x }); // "when you cycle this card"
         s.passes = 0;
         givePriority(s, p);
         return s;

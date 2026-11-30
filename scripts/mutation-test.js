@@ -19,14 +19,14 @@ const GAME = path.join(ROOT, 'server/engine/game.js');
 const CARDS = path.join(ROOT, 'server/engine/cards/index.js');
 const MANA = path.join(ROOT, 'server/engine/mana.js');
 const CARDDB = path.join(ROOT, 'server/engine/cardDb.js');
-const TESTS = 'node --test test/engine.test.js test/engine.redaggro.test.js test/engine.whiteknight.test.js test/engine.blackdevotion.test.js test/engine.monogreen.test.js test/engine.greenpower.test.js';
+const TESTS = 'node --test test/engine.test.js test/engine.redaggro.test.js test/engine.whiteknight.test.js test/engine.blackdevotion.test.js test/engine.monogreen.test.js test/engine.greenpower.test.js test/engine.bluecontrol.test.js';
 
 const MUTATIONS = [
   // ── Core rules (M1) ──
   [GAME, 'trample excess not dealt', 'if (rem > 0 && trample && defTarget) dmg.push({ source: A, target: defTarget, n: rem });', ''],
   [GAME, 'first strike ignored', 'if (firstStrikeStep) return fs || ds;', 'if (firstStrikeStep) return false;'],
   [GAME, "summoning sickness ignored", "&& (!c.sick || hasKw(c, 'haste')) && !hasKw(c, 'defender') && !restricted(s, c, 'cantAttack')", "&& !hasKw(c, 'defender') && !restricted(s, c, 'cantAttack')"],
-  [GAME, 'resolved spell vanishes', 'else s.players[card.owner].graveyard.push(card);', 'else {}'],
+  [GAME, 'resolved spell vanishes', 'else s.players[card.owner][zone].push(card);', 'else {}'],
   [GAME, 'deathtouch not lethal', '(c.deathtouched && c.damage > 0)', 'false'],
   [GAME, 'flying evasion removed', "if (hasKw(attacker, 'flying') && !hasKw(blocker, 'flying') && !hasKw(blocker, 'reach')) return false;", ''],
   [GAME, 'two lands per turn allowed', 's.players[p].landsPlayed < 1;', 's.players[p].landsPlayed < 2;'],
@@ -37,12 +37,12 @@ const MUTATIONS = [
   [GAME, 'prowess triggers on creature spells', 'match: (s, ev, c) => ev.player === c.controller && ev.noncreature,', 'match: (s, ev, c) => ev.player === c.controller,'],
   [GAME, "until-end-of-turn effects never end", "c.mods = modsOf(c).filter(m => m.until !== 'eot' && modActive(s, c, m));", "c.mods = modsOf(c).filter(m => modActive(s, c, m));"],
   [GAME, 'delayed end-of-combat triggers never fire', 'for (const d of due) s.triggerQueue.push(', 'for (const d of []) s.triggerQueue.push('],
-  [GAME, 'adventure goes to graveyard', "if (item.face === 'adventure' && resolved) {", 'if (false) {'],
+  [GAME, 'adventure goes to graveyard', "if (item.face === 'adventure' && resolved && !item.copy && item.alt !== 'flashback') {", 'if (false) {'],
   [GAME, 'spectacle always available', 'spectacle: (s, p) => s.players[1 - p].lostLifeThisTurn,', 'spectacle: () => true,'],
   [GAME, 'impulse draw expires a turn early', 'const untilTurn = s.active === p ? s.turn + 2 : s.turn + 1;', 'const untilTurn = s.turn + 1;'],
   [GAME, "enters-tapped ignored", "if (st.etbTapped && st.etbTapped(s, card, controller, helpers(s))) card.tapped = true;", ""],
   [GAME, "can't block ignored", "&& !staticSays(s, c, 'cantBlock') && !restricted(s, c, 'cantBlock'));", "&& !restricted(s, c, 'cantBlock'));"],
-  [GAME, "becomes-target event never emitted", "for (const t of targets) if (t && t.kind === 'perm') emit(", "for (const t of []) if (t && t.kind === 'perm') emit("],
+  [GAME, "becomes-target event never emitted", "  for (const t of item.targets || []) {", "  for (const t of []) {"],
   [GAME, 'scry bottom puts cards on top', 'lib.push(...bottom.map(byId));', 'lib.unshift(...bottom.map(byId));'],
   [GAME, '"this turn" life loss never resets', 'for (const P of s.players) { P.lostLifeThisTurn = false; P.permanentLeftThisTurn = false; }', 'for (const P of s.players) { P.permanentLeftThisTurn = false; }'],
   [GAME, "trigger targets auto-picked, never asked", "if (choices.length > 1) {", "if (false) {"],
@@ -158,6 +158,36 @@ const MUTATIONS = [
   [CARDS, 'Tangle: no untap restriction', 'for (const c of fx.attackers()) fx.skipNextUntap(c.id);', ''],
   [CARDS, "Lair enters untapped", "  'Lair of the Hydra': {\n    complete: true,\n    static: {\n      etbTapped:", "  'Lair of the Hydra': {\n    complete: true,\n    static: {\n      etbTappedOff:"],
   [CARDS, 'Lair becomes X/1', 'setPT: [ctx.x, ctx.x]', 'setPT: [ctx.x, 1]'],
+  // ── Blue Control ──
+  [GAME, 'emblem ability also on the permanent', "&& !a.granted && !a.detached && (a.zone || 'battlefield') === 'battlefield'", "&& !a.granted && (a.zone || 'battlefield') === 'battlefield'"],
+  [GAME, 'cleanup discard skipped', "if (excess > 0) { s.pending = { player: a, kind: 'discard', count: excess }; return; }", ''],
+  [GAME, "can't be countered ignored", "if (!it || (it.kind === 'spell' && staticOf(it.card).cantBeCountered)) return false;", 'if (!it) return false;'],
+  [GAME, 'flashback card not exiled', "if (item.alt === 'flashback') s.players[card.owner].exile.push(card);", "if (false) s.players[card.owner].exile.push(card);"],
+  [GAME, 'copies go to the graveyard', "if (item.kind !== 'spell' || item.copy) return;", "if (item.kind !== 'spell') return;"],
+  [GAME, 'mana spent ignores cost changes', 'spent.generic = Math.max(0, spent.generic + delta);', ''],
+  [GAME, 'casualty never copies', "s.triggerQueue.push({ key: '#casualty',", "if (false) s.triggerQueue.push({ key: '#casualty',"],
+  [GAME, 'casualty power 0 allowed', 'isType(c, \'Creature\', s) && powerOf(s, c) >= n).map(c => c.id);', 'isType(c, \'Creature\', s)).map(c => c.id);'],
+  [GAME, 'cast mana value ignores X', 'return ch.cmc + x * ((ch.manaCost || \'\').match(/\\{X\\}/g) || []).length;', 'return ch.cmc;'],
+  [GAME, 'surveil puts cards on the bottom', 'P.graveyard.push(...gy.map(byId));', 'P.library.push(...gy.map(byId));'],
+  [GAME, 'blocks-only-flyers ignored', "if (staticOf(blocker).blocksOnlyFlyers && !hasKw(attacker, 'flying')) return false;", ''],
+  [GAME, 'timed triggers never expire', 's.timedTriggers = s.timedTriggers.filter(e => !(e.controller === a && e.createdTurn < s.turn));', ''],
+  [GAME, 'resolving item found by position', 'const item = stackItem(s, sus.sid);', 'const item = s.stack[s.stack.length - 1];'],
+  [GAME, 'ability targets never trigger ward', "    if (t && t.kind === 'perm') emit(s, { type: 'becomesTarget',", "    if (t && t.kind === 'perm' && item.kind === 'spell' && false) emit(s, { type: 'becomesTarget',"],
+  [CARDS, 'Jace shrink hits your own attackers', "return !!a && a.controller !== c.controller; },", "return !!a; },"],
+  [CARDS, 'Jace −2: you split the piles', "fx.chooseCards(fx.opponentOf(ctx.controller), three,", "fx.chooseCards(ctx.controller, three,"],
+  [CARDS, 'Jace −8 skips the opponent', "const theirs = fx.library(opp).filter(c => !fx.isCardType(c, 'Land')).map(c => c.id);", "const theirs = [];"],
+  [CARDS, 'Make Disappear always counters', "if (!fx.canPay(player, cost)) { fx.counter(sid); return; }", "{ fx.counter(sid); return; }"],
+  [CARDS, 'paying does not stop the counter', "if (option === 'pay' && fx.pay(ctx.data.player, ctx.data.cost)) return;", "if (option === 'pay') fx.pay(ctx.data.player, ctx.data.cost);"],
+  [CARDS, 'Consider does not draw', 'onSurveil: (fx, ctx) => fx.draw(ctx.controller, 1),', 'onSurveil: () => {},'],
+  [CARDS, 'Memory Deluge looks at 4 always', 'slice(0, ctx.manaSpent).map(c => c.id);', 'slice(0, 4).map(c => c.id);'],
+  [CARDS, 'Fading Hope always scries', 'if (mv <= 3) fx.scry(ctx.controller, 1);', 'fx.scry(ctx.controller, 1);'],
+  [CARDS, 'Impulse rest to graveyard', "if (id !== ids[0]) fx.move(id, ['library'], 'libraryBottom');", "if (id !== ids[0]) fx.move(id, ['library'], 'graveyard');"],
+  [CARDS, 'Shark on creature spells', "match: (s, ev, c) => ev.player === c.controller && ev.noncreature,\n        resolve: (fx, ctx) => fx.createToken(ctx.controller, SHARK", "match: (s, ev, c) => ev.player === c.controller,\n        resolve: (fx, ctx) => fx.createToken(ctx.controller, SHARK"],
+  [CARDS, 'cycling Shark is 1/1', 'SHARK(ctx.ev.x)', 'SHARK(1)'],
+  [CARDS, 'Petty Theft hits your own', "!h.isType(c, 'Land') && c.controller !== ctrl }],\n      resolve: (fx, ctx) => fx.bounce", "!h.isType(c, 'Land') }],\n      resolve: (fx, ctx) => fx.bounce"],
+  [CARDS, 'Hullbreaker may bounce your spells', 'spell: (s, it, ctrl) => it.kind === \'spell\' && it.controller !== ctrl', 'spell: (s, it) => it.kind === \'spell\''],
+  [CARDS, 'ward from your own spells', "ev.targetId === c.id && ev.controller !== c.controller,", "ev.targetId === c.id,"],
+  [CARDS, 'ward costs {2}', "counterUnlessPays(fx, ctx.ev.stackId, ctx.ev.controller, '{3}')", "counterUnlessPays(fx, ctx.ev.stackId, ctx.ev.controller, '{2}')"],
 ];
 
 // Crash safety: originals are backed up to disk before anything is mutated. If a previous

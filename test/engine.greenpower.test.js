@@ -259,6 +259,13 @@ test('Garruk, Unleashed: +1 pump, −2 Beast (+1 loyalty if behind on creatures)
   resolveTop(u);
   assert.equal(g3.counters.loyalty, 2, 'equal creature counts: no extra loyalty');
 
+  // Garruk himself doesn't have the emblem's ability.
+  const w = K.setup();
+  K.add(w, 0, 'Garruk, Unleashed');
+  K.add(w, 0, 'Steel Leaf Champion', 'library');
+  K.skipTo(w, x => x.turn === 4 || x.pending.kind === 'choice');
+  assert.equal(w.turn, 4, 'no search at your end step without the emblem');
+
   const v = K.setup();
   const g4 = K.add(v, 0, 'Garruk, Unleashed', 'battlefield', { counters: { loyalty: 7 } });
   const champ = K.add(v, 0, 'Steel Leaf Champion', 'library');

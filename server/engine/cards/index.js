@@ -56,6 +56,40 @@ const GRAVEYARD_CARD = { upTo: true, card: () => true };
 const UP_TO_CREATURE = { upTo: true, perm: (s, c, ctrl, src, h) => h.isType(c, 'Creature') };
 const PRIMAL_MINE = { beneficial: true, perm: (s, c, ctrl, src, h) => h.isType(c, 'Creature') && c.controller === ctrl };
 const PRIMAL_THEIRS = { upTo: true, perm: (s, c, ctrl, src, h) => h.isType(c, 'Creature') && c.controller !== ctrl };
+const SHARK = (x) => ({ name: 'Shark', types: ['Creature'], subtypes: ['Shark'], power: x, toughness: x, keywords: ['Flying'], colors: ['U'] });
+const SPELL_YOU_DONT_CONTROL = { spell: (s, it, ctrl) => it.kind === 'spell' && it.controller !== ctrl };
+
+/** "Counter it unless that player pays {N}" — the player decides (ward, Make Disappear). */
+function counterUnlessPays(fx, sid, player, cost) {
+  if (!fx.stackItem(sid)) return;
+  if (!fx.canPay(player, cost)) { fx.counter(sid); return; }
+  fx.ask(player, ['pay', 'decline'], 'onPayOrCounter', `Pay ${cost}, or your spell is countered`, { sid, player, cost });
+}
+const onPayOrCounter = (fx, ctx, option) => {
+  if (option === 'pay' && fx.pay(ctx.data.player, ctx.data.cost)) return;
+  fx.counter(ctx.data.sid);
+};
+
+/** Jace −8, second search: the opponent's library (after exiling ours and shuffling). */
+function ultimateTheirs(fx, ctx, ownIds) {
+  for (const id of ownIds) fx.move(id, ['library'], 'exile');
+  fx.shuffle(ctx.controller);
+  const opp = fx.opponentOf(ctx.controller);
+  const theirs = fx.library(opp).filter(c => !fx.isCardType(c, 'Land')).map(c => c.id);
+  if (!theirs.length) { fx.shuffle(opp); jaceCastNext(fx, ctx, ownIds); return; }
+  fx.chooseCards(ctx.controller, theirs, { min: 0, max: 1, cont: 'onTheirs', pick: 'best', prompt: "Search your opponent's library for a nonland card to exile", data: { exiled: ownIds } });
+}
+
+/** Jace −8: offer to cast each exiled card for free, one at a time. */
+function jaceCastNext(fx, ctx, queue) {
+  while (queue.length) {
+    const id = queue[0];
+    const opts = fx.freeCastOptions(id);
+    if (opts.length) { fx.ask(ctx.controller, [...opts, 'decline'], 'onFreeCast', 'Cast it without paying its mana cost?', { queue }); return; }
+    queue = queue.slice(1);
+  }
+}
+
 const BEAST = { name: 'Beast', types: ['Creature'], subtypes: ['Beast'], power: 3, toughness: 3, colors: ['G'] };
 
 /** Rhonas: "… unless you control another creature with power 4 or greater." */
@@ -963,9 +997,9 @@ module.exports = {
         },
       },
       ultimate: { kind: 'activated', loyalty: -7, resolve: (fx, ctx) => fx.emblem(ctx.controller, 'Garruk, Unleashed#emblemSearch') },
-      // The emblem's ability (its source is the emblem, not Garruk).
+      // The emblem's ability (its source is the emblem, not Garruk — detached: Garruk doesn't have it).
       emblemSearch: {
-        kind: 'trigger', on: 'endStep', match: (s, ev, c) => ev.player === c.controller,
+        kind: 'trigger', detached: true, on: 'endStep', match: (s, ev, c) => ev.player === c.controller,
         resolve: (fx, ctx) => fx.ask(ctx.controller, ['search', 'decline'], 'onChoice', 'Search your library for a creature card and put it onto the battlefield?'),
         onChoice: (fx, ctx, option) => {
           if (option !== 'search') return;
@@ -1000,6 +1034,216 @@ module.exports = {
       animate: {
         kind: 'activated', cost: '{X}{G}', minX: 1,
         resolve: (fx, ctx) => fx.addMod(ctx.sourceId, { types: ['Creature'], subtypes: ['Hydra'], colors: ['G'], setPT: [ctx.x, ctx.x] }),
+      },
+    },
+  },
+
+  // ─── Blue Control ───────────────────────────────────────────────────────────
+  // Island: plain mana.
+
+  // "+1: Until your next turn, whenever a creature an opponent controls attacks, it gets −1/−0
+  //  until end of turn. / −2: Reveal the top three cards of your library. An opponent separates
+  //  those cards into two piles. Put one pile into your hand and the other on the bottom of your
+  //  library in any order. / −8: For each player, search that player's library for a nonland
+  //  card and exile it, then that player shuffles. You may cast those cards without paying their
+  //  mana costs."  (Bottom pile keeps its order.)
+  'Jace, Architect of Thought': {
+    complete: true,
+    abilities: {
+      plus: { kind: 'activated', loyalty: +1, resolve: (fx) => fx.timedTrigger('Jace, Architect of Thought#shrink') },
+      // The +1's effect (detached: Jace himself doesn't have this ability).
+      shrink: {
+        kind: 'trigger', detached: true, on: 'attacks',
+        match: (s, ev, c, h) => { const a = h.find(ev.attackerId); return !!a && a.controller !== c.controller; },
+        resolve: (fx, ctx) => fx.pump(ctx.ev.attackerId, -1, 0),
+      },
+      piles: {
+        kind: 'activated', loyalty: -2,
+        resolve: (fx, ctx) => {
+          const three = fx.library(ctx.controller).slice(0, 3).map(c => c.id);
+          if (!three.length) return;
+          fx.chooseCards(fx.opponentOf(ctx.controller), three, { min: 0, max: three.length, cont: 'onSplit', pick: 'worst', prompt: 'Separate the cards into two piles: choose the first pile', data: { three } });
+        },
+        onSplit: (fx, ctx, pile1) => {
+          const pile2 = ctx.data.three.filter(id => !pile1.includes(id));
+          fx.ask(ctx.controller, [pile1, pile2], 'onPile', 'Choose the pile to put into your hand', ctx.data);
+        },
+        onPile: (fx, ctx, pile) => {
+          for (const id of pile) fx.move(id, ['library'], 'hand');
+          for (const id of ctx.data.three) if (!pile.includes(id)) fx.move(id, ['library'], 'libraryBottom');
+        },
+      },
+      ultimate: {
+        kind: 'activated', loyalty: -8,
+        resolve: (fx, ctx) => {
+          const own = fx.library(ctx.controller).filter(c => !fx.isCardType(c, 'Land')).map(c => c.id);
+          if (!own.length) { ultimateTheirs(fx, ctx, []); return; }
+          fx.chooseCards(ctx.controller, own, { min: 0, max: 1, cont: 'onOwn', pick: 'best', prompt: 'Search your library for a nonland card to exile' });
+        },
+        onOwn: (fx, ctx, ids) => ultimateTheirs(fx, ctx, ids),
+        onTheirs: (fx, ctx, ids) => {
+          const opp = fx.opponentOf(ctx.controller);
+          for (const id of ids) fx.move(id, ['library'], 'exile');
+          fx.shuffle(opp);
+          jaceCastNext(fx, ctx, [...ctx.data.exiled, ...ids]);
+        },
+        onFreeCast: (fx, ctx, option) => {
+          const [id, ...rest] = ctx.data.queue;
+          if (option !== 'decline') fx.castFree(id, option.face, option.targets);
+          jaceCastNext(fx, ctx, rest);
+        },
+      },
+    },
+  },
+
+  // "Surveil 1. / Draw a card."
+  Consider: {
+    complete: true,
+    spell: {
+      targets: [],
+      resolve: (fx, ctx) => fx.surveil(ctx.controller, 1, 'onSurveil'),
+      onSurveil: (fx, ctx) => fx.draw(ctx.controller, 1),
+    },
+  },
+
+  // "Casualty 1 / Counter target spell unless its controller pays {2}."
+  //  (Casualty — sacrifice as an additional cost, then copy the spell — is engine-level.)
+  'Make Disappear': {
+    complete: true,
+    casualty: 1,
+    spell: {
+      targets: ['spell'],
+      resolve: (fx, ctx) => { const it = fx.stackItem(ctx.targets[0].id); counterUnlessPays(fx, it.sid, it.controller, '{2}'); },
+      onPayOrCounter,
+    },
+  },
+
+  // "Counter target spell."
+  Counterspell: {
+    complete: true,
+    spell: { targets: ['spell'], resolve: (fx, ctx) => fx.counter(ctx.targets[0].id) },
+  },
+
+  // "Look at the top X cards of your library, where X is the amount of mana spent to cast this
+  //  spell. Put two of them into your hand and the rest on the bottom of your library in a random
+  //  order. / Flashback {5}{U}{U}"
+  'Memory Deluge': {
+    complete: true,
+    altCosts: [{ kind: 'flashback', cost: '{5}{U}{U}', zones: ['graveyard'] }],
+    spell: {
+      targets: [],
+      resolve: (fx, ctx) => {
+        const top = fx.library(ctx.controller).slice(0, ctx.manaSpent).map(c => c.id);
+        if (!top.length) return;
+        const k = Math.min(2, top.length);
+        fx.chooseCards(ctx.controller, top, { min: k, max: k, cont: 'onPick', pick: 'best', prompt: 'Put two of them into your hand', data: { top } });
+      },
+      onPick: (fx, ctx, ids) => {
+        for (const id of ids) fx.move(id, ['library'], 'hand');
+        fx.bottomRandom(ctx.controller, ctx.data.top.filter(id => !ids.includes(id)));
+      },
+    },
+  },
+
+  // "Return target creature to its owner's hand. If its mana value was 3 or less, scry 1."
+  'Fading Hope': {
+    complete: true,
+    spell: {
+      targets: ['creature'],
+      resolve: (fx, ctx) => {
+        const mv = fx.mv(fx.find(ctx.targets[0].id));
+        fx.bounce(ctx.targets[0].id);
+        if (mv <= 3) fx.scry(ctx.controller, 1);
+      },
+    },
+  },
+
+  // "Look at the top four cards of your library. Put one of them into your hand and the rest on
+  //  the bottom of your library in any order."  (The rest keep their order.)
+  Impulse: {
+    complete: true,
+    spell: {
+      targets: [],
+      resolve: (fx, ctx) => {
+        const four = fx.library(ctx.controller).slice(0, 4).map(c => c.id);
+        if (four.length) fx.chooseCards(ctx.controller, four, { min: 1, max: 1, cont: 'onPick', pick: 'best', prompt: 'Put one into your hand', data: { four } });
+      },
+      onPick: (fx, ctx, ids) => {
+        fx.move(ids[0], ['library'], 'hand');
+        for (const id of ctx.data.four) if (id !== ids[0]) fx.move(id, ['library'], 'libraryBottom');
+      },
+    },
+  },
+
+  // "Whenever you cast a noncreature spell, create an X/X blue Shark creature token with flying,
+  //  where X is that spell's mana value. / Cycling {X}{1}{U} / When you cycle this card, create
+  //  an X/X blue Shark creature token with flying."
+  'Shark Typhoon': {
+    complete: true,
+    abilities: {
+      shark: {
+        kind: 'trigger', on: 'cast', match: (s, ev, c) => ev.player === c.controller && ev.noncreature,
+        resolve: (fx, ctx) => fx.createToken(ctx.controller, SHARK(ctx.ev.mv)),
+      },
+      cycling: {
+        kind: 'activated', zone: 'hand', cost: '{X}{1}{U}', discardSelf: true, cycling: true,
+        resolve: (fx, ctx) => fx.draw(ctx.controller, 1),
+      },
+      cycleShark: {
+        kind: 'trigger', zone: 'graveyard', on: 'cycle', match: (s, ev, c) => ev.cardId === c.id,
+        resolve: (fx, ctx) => fx.createToken(ctx.controller, SHARK(ctx.ev.x)),
+      },
+    },
+  },
+
+  // Creature: "Flash / Flying / This creature can block only creatures with flying."
+  // Petty Theft {1}{U} Instant — Adventure: "Return target nonland permanent an opponent controls
+  //  to its owner's hand."
+  'Brazen Borrower': {
+    complete: true,
+    static: { blocksOnlyFlyers: true },
+    adventure: {
+      targets: [{ perm: (s, c, ctrl, src, h) => !h.isType(c, 'Land') && c.controller !== ctrl }],
+      resolve: (fx, ctx) => fx.bounce(ctx.targets[0].id),
+    },
+  },
+
+  // "Flash / This spell can't be countered. / Whenever you cast a spell, choose up to one —
+  //  • Return target spell you don't control to its owner's hand. • Return target nonland
+  //  permanent to its owner's hand."
+  'Hullbreaker Horror': {
+    complete: true,
+    static: { cantBeCountered: true },
+    abilities: {
+      bounce: {
+        kind: 'trigger', on: 'cast', match: (s, ev, c) => ev.player === c.controller,
+        modes: [
+          { label: 'No mode', targets: [], resolve: () => {} },
+          { label: "Return target spell you don't control to its owner's hand", targets: [SPELL_YOU_DONT_CONTROL], resolve: (fx, ctx) => fx.spellToHand(ctx.targets[0].id) },
+          { label: "Return target nonland permanent to its owner's hand", targets: [{ perm: (s, c, ctrl, src, h) => !h.isType(c, 'Land') }], resolve: (fx, ctx) => fx.bounce(ctx.targets[0].id) },
+        ],
+      },
+    },
+  },
+
+  // "If you control two or more other lands, this land enters tapped. / {T}: Add {U}. / {5}{U}:
+  //  Until end of turn, this land becomes a 7/7 blue Giant creature with ward {3}. It's still a
+  //  land."  (Ward {3}: "Whenever it becomes the target of a spell or ability an opponent
+  //  controls, counter it unless that player pays {3}.")
+  'Hall of Storm Giants': {
+    complete: true,
+    static: {
+      etbTapped: (s, card, controller, h) => s.battlefield.filter(c => c.controller === controller && c.id !== card.id && h.isType(c, 'Land')).length >= 2,
+    },
+    abilities: {
+      animate: {
+        kind: 'activated', cost: '{5}{U}',
+        resolve: (fx, ctx) => fx.addMod(ctx.sourceId, { types: ['Creature'], subtypes: ['Giant'], colors: ['U'], setPT: [7, 7], grant: ['Hall of Storm Giants#ward'] }),
+      },
+      ward: {
+        kind: 'trigger', granted: true, on: 'becomesTarget', match: (s, ev, c) => ev.targetId === c.id && ev.controller !== c.controller,
+        resolve: (fx, ctx) => counterUnlessPays(fx, ctx.ev.stackId, ctx.ev.controller, '{3}'),
+        onPayOrCounter,
       },
     },
   },

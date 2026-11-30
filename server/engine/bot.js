@@ -48,10 +48,13 @@ function chaos(s, actions, rng) {
       return { type: a.type, player: a.player, attackers: a.eligible.filter(() => R.rand(rng) < 0.5).map(id => ({ id, target: R.pick(rng, a.targets) })) };
     case 'declareBlockers':
       return { type: a.type, player: a.player, blocks: fillBlocks(s, rng, a, () => R.rand(rng) < 0.5) };
-    case 'scry': {
+    case 'scry':
+    case 'surveil': {
       const cards = R.shuffle(rng, a.cards.slice());
       const k = R.int(rng, cards.length + 1);
-      return { type: 'scry', player: a.player, top: cards.slice(0, k), bottom: cards.slice(k) };
+      return a.type === 'scry'
+        ? { type: 'scry', player: a.player, top: cards.slice(0, k), bottom: cards.slice(k) }
+        : { type: 'surveil', player: a.player, top: cards.slice(0, k), graveyard: cards.slice(k) };
     }
     case 'chooseCards': {
       const n = a.min + R.int(rng, a.max - a.min + 1);
@@ -114,14 +117,16 @@ function sensible(s, actions, rng) {
     }
     case 'choose':
       return actions.find(a => a.option === 'pay') || first;
-    case 'scry': {
+    case 'scry':
+    case 'surveil': {
       const landsOut = s.battlefield.filter(c => c.controller === p && G.isType(c, 'Land', s)).length;
       const keep = (id) => {
         const c = cardIn(s, id);
         const ch = db.char(c.name);
         return ch.is('Land') ? landsOut < 5 : ch.cmc <= landsOut + 1;
       };
-      return { type: 'scry', player: p, top: first.cards.filter(keep), bottom: first.cards.filter(id => !keep(id)) };
+      const top = first.cards.filter(keep), rest = first.cards.filter(id => !keep(id));
+      return first.type === 'scry' ? { type: 'scry', player: p, top, bottom: rest } : { type: 'surveil', player: p, top, graveyard: rest };
     }
     case 'chooseCards': {
       // Value: tokens and lands are cheap to lose; otherwise mana value.
@@ -192,6 +197,7 @@ function goodTargets(s, targets, opp, beneficial = false, specs = []) {
     if (!t) return true;
     if (t.kind === 'player') return t.player === want;
     if (t.kind === 'card') return true; // cards in graveyards (e.g. reanimation targets)
+    if (t.kind === 'spell') return (s.stack.find(i => i.sid === t.id) || {}).controller === want; // counter THEIR spells
     return (G.find(s, t.id) || {}).controller === want;
   });
 }

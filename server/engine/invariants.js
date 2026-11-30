@@ -26,7 +26,7 @@ function checkInvariants(s) {
     }
   }
   for (const c of s.battlefield) see(c, 'battlefield');
-  for (const it of s.stack) if (it.card) see(it.card, 'stack');
+  for (const it of s.stack) if (it.card && !it.copy) see(it.card, 'stack'); // copies are not cards
   for (const p of [0, 1]) if (counts[p] !== s.players[p].cardCount) v.push(`P${p} has ${counts[p]} cards, expected ${s.players[p].cardCount}`);
 
   // 2. Zone contents are sane.
@@ -67,7 +67,7 @@ function checkInvariants(s) {
       if (s.step !== 'mulligan' && !G.STEPS.includes(s.step)) v.push(`invalid step ${s.step}`);
       if (pend.kind === 'priority' && s.priority !== pend.player) v.push('priority holder mismatch');
       if (pend.kind === 'priority' && s.triggerQueue.length) v.push('priority given while triggers wait to go on the stack');
-      const RESOLUTION_DECISIONS = ['scry', 'choice', 'chooseCards'];
+      const RESOLUTION_DECISIONS = ['scry', 'surveil', 'choice', 'chooseCards'];
       if (s.suspended && !RESOLUTION_DECISIONS.includes(pend.kind)) v.push(`resolution suspended but pending is ${pend.kind}`);
       if (RESOLUTION_DECISIONS.includes(pend.kind) && !s.suspended) v.push(`${pend.kind} decision outside a resolution`);
       if (G.legalActions(s).length === 0) v.push(`deadlock: no legal actions for ${pend.kind}`);
@@ -85,9 +85,8 @@ function checkInvariants(s) {
       }
     }
     // 5. Hand size is enforced at end of turn.
-    if (s.step === 'upkeep' && s.turn > 1 && s.players[1 - s.active].hand.length > G.MAX_HAND) {
-      v.push(`P${1 - s.active} kept ${s.players[1 - s.active].hand.length} cards past cleanup`);
-    }
+    //    (Measured when the turn passes: a player may draw at instant speed in the next upkeep.)
+    if (s.handAtTurnEnd > G.MAX_HAND) v.push(`P${1 - s.active} kept ${s.handAtTurnEnd} cards past cleanup`);
     // 6. Combat consistency.
     if (s.combat) {
       for (const a of s.combat.attackers) {
