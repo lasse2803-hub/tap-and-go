@@ -54,6 +54,13 @@ function makeHydras(fx, ctx) {
 // Reused spec objects: repeating the same object = "up to N" (unordered) targets.
 const GRAVEYARD_CARD = { upTo: true, card: () => true };
 const UP_TO_CREATURE = { upTo: true, perm: (s, c, ctrl, src, h) => h.isType(c, 'Creature') };
+const PRIMAL_MINE = { beneficial: true, perm: (s, c, ctrl, src, h) => h.isType(c, 'Creature') && c.controller === ctrl };
+const PRIMAL_THEIRS = { upTo: true, perm: (s, c, ctrl, src, h) => h.isType(c, 'Creature') && c.controller !== ctrl };
+const BEAST = { name: 'Beast', types: ['Creature'], subtypes: ['Beast'], power: 3, toughness: 3, colors: ['G'] };
+
+/** Rhonas: "… unless you control another creature with power 4 or greater." */
+const rhonasEnabled = (s, card, h) => s.battlefield.some(c => c.id !== card.id && c.controller === card.controller
+  && h.isType(c, 'Creature') && h.powerOf(c) >= 4);
 
 module.exports = {
   // ─── Red Aggro ──────────────────────────────────────────────────────────────
@@ -839,6 +846,160 @@ module.exports = {
         kind: 'mana', cost: '{2}', tap: true,
         choices: (s, c, h) => ['W', 'U', 'B', 'R', 'G'].filter(col => h.devotion(c.controller, col) > 0),
         produce: (s, c, h, color) => ({ [color]: h.devotion(c.controller, color) }),
+      },
+    },
+  },
+
+  // ─── Green Power ────────────────────────────────────────────────────────────
+  // Llanowar Elves, Elvish Mystic, Forest: plain mana. Old-Growth Troll: see Mono-Green.
+
+  // "This creature can't be blocked by creatures with power 2 or less."
+  'Steel Leaf Champion': {
+    complete: true,
+    static: { cantBeBlockedBy: (s, attacker, blocker, h) => h.powerOf(blocker) <= 2 },
+  },
+
+  // Creature: "This creature can't attack unless you control a 1/1 creature."
+  // Heart's Desire {G} Sorcery — Adventure: "Create a 1/1 white Human creature token."
+  'Lovestruck Beast': {
+    complete: true,
+    static: {
+      cantAttack: (s, card, h) => !s.battlefield.some(c => c.controller === card.controller && h.isType(c, 'Creature')
+        && h.powerOf(c) === 1 && h.toughnessOf(c) === 1),
+    },
+    adventure: { targets: [], resolve: (fx, ctx) => fx.createToken(ctx.controller, HUMAN) },
+  },
+
+  // "Pack tactics — Whenever this creature attacks, if you attacked with creatures with total
+  //  power 6 or greater this combat, draw a card. / {3}{G}: Until end of turn, this creature has
+  //  base power and toughness 5/3, gains trample, and is a Werewolf."
+  //  (Total power as the attackers were declared; it's already a Werewolf.)
+  'Werewolf Pack Leader': {
+    complete: true,
+    abilities: {
+      packTactics: {
+        kind: 'trigger', on: 'attacks', match: (s, ev, c) => ev.attackerId === c.id && (s.combat.attackPower || 0) >= 6,
+        resolve: (fx, ctx) => fx.draw(ctx.controller, 1),
+      },
+      pump: {
+        kind: 'activated', cost: '{3}{G}',
+        resolve: (fx, ctx) => fx.addMod(ctx.sourceId, { setPT: [5, 3], keywords: ['trample'], subtypes: ['Werewolf'] }),
+      },
+    },
+  },
+
+  // "Deathtouch, indestructible / Rhonas can't attack or block unless you control another
+  //  creature with power 4 or greater. / {2}{G}: Another target creature gets +2/+0 and gains
+  //  trample until end of turn."
+  'Rhonas the Indomitable': {
+    complete: true,
+    static: {
+      cantAttack: (s, card, h) => !rhonasEnabled(s, card, h),
+      cantBlock: (s, card, h) => !rhonasEnabled(s, card, h),
+    },
+    abilities: {
+      pump: {
+        kind: 'activated', cost: '{2}{G}', beneficial: true,
+        targets: [{ perm: (s, c, ctrl, src, h) => h.isType(c, 'Creature') && c.id !== src }],
+        resolve: (fx, ctx) => fx.pump(ctx.targets[0].id, 2, 0, ['trample']),
+      },
+    },
+  },
+
+  // "Target creature you control gets +X/+X until end of turn. Then it fights up to one target
+  //  creature you don't control."
+  'Primal Might': {
+    complete: true,
+    spell: {
+      targets: [PRIMAL_MINE, PRIMAL_THEIRS],
+      resolve: (fx, ctx) => {
+        const [mine, theirs] = ctx.targets;
+        if (!fx.isLegalTarget(PRIMAL_MINE, mine)) return; // no pump, and no fight without it
+        fx.pump(mine.id, ctx.x, ctx.x);
+        if (theirs && fx.isLegalTarget(PRIMAL_THEIRS, theirs)) fx.fight(mine.id, theirs.id);
+      },
+    },
+  },
+
+  // "Look at the top six cards of your library. Put up to two creature cards with mana value 3
+  //  or less from among them onto the battlefield. Put the rest on the bottom of your library
+  //  in any order."  (The rest keep their order.)
+  'Collected Company': {
+    complete: true,
+    spell: {
+      targets: [],
+      resolve: (fx, ctx) => {
+        const six = fx.library(ctx.controller).slice(0, 6).map(c => c.id);
+        const options = six.filter(id => fx.isCardType(fx.card(id), 'Creature') && fx.mv(fx.card(id)) <= 3);
+        if (!options.length) { for (const id of six) fx.move(id, ['library'], 'libraryBottom'); return; }
+        fx.chooseCards(ctx.controller, options, { min: 0, max: 2, cont: 'onChoose', pick: 'best', prompt: 'Put up to two creature cards onto the battlefield', data: { six } });
+      },
+      onChoose: (fx, ctx, ids) => {
+        for (const id of ids) fx.move(id, ['library'], 'battlefield', { controller: ctx.controller });
+        for (const id of ctx.data.six) if (!ids.includes(id)) fx.move(id, ['library'], 'libraryBottom');
+      },
+    },
+  },
+
+  // "+1: Up to one target creature gets +3/+3 and gains trample until end of turn. / −2: Create
+  //  a 3/3 green Beast creature token. Then if an opponent controls more creatures than you, put
+  //  a loyalty counter on Garruk. / −7: You get an emblem with 'At the beginning of your end
+  //  step, you may search your library for a creature card, put it onto the battlefield, then
+  //  shuffle.'"
+  'Garruk, Unleashed': {
+    complete: true,
+    abilities: {
+      pump: {
+        kind: 'activated', loyalty: +1, beneficial: true, targets: [UP_TO_CREATURE],
+        resolve: (fx, ctx) => { if (ctx.targets[0]) fx.pump(ctx.targets[0].id, 3, 3, ['trample']); },
+      },
+      beast: {
+        kind: 'activated', loyalty: -2,
+        resolve: (fx, ctx) => {
+          fx.createToken(ctx.controller, BEAST);
+          const count = (p) => fx.creatures().filter(c => c.controller === p).length;
+          const g = fx.sourcePermanent();
+          if (g && count(fx.opponentOf(ctx.controller)) > count(ctx.controller)) fx.addCounter(g.id, 'loyalty', 1);
+        },
+      },
+      ultimate: { kind: 'activated', loyalty: -7, resolve: (fx, ctx) => fx.emblem(ctx.controller, 'Garruk, Unleashed#emblemSearch') },
+      // The emblem's ability (its source is the emblem, not Garruk).
+      emblemSearch: {
+        kind: 'trigger', on: 'endStep', match: (s, ev, c) => ev.player === c.controller,
+        resolve: (fx, ctx) => fx.ask(ctx.controller, ['search', 'decline'], 'onChoice', 'Search your library for a creature card and put it onto the battlefield?'),
+        onChoice: (fx, ctx, option) => {
+          if (option !== 'search') return;
+          const creatures = fx.library(ctx.controller).filter(c => fx.isCardType(c, 'Creature')).map(c => c.id);
+          if (!creatures.length) { fx.shuffle(ctx.controller); return; }
+          fx.chooseCards(ctx.controller, creatures, { min: 0, max: 1, cont: 'onChoose', pick: 'best', prompt: 'Search for a creature card' });
+        },
+        onChoose: (fx, ctx, ids) => { for (const id of ids) fx.move(id, ['library'], 'battlefield', { controller: ctx.controller }); fx.shuffle(ctx.controller); },
+      },
+    },
+  },
+
+  // "Prevent all combat damage that would be dealt this turn. / Each attacking creature doesn't
+  //  untap during its controller's next untap step."
+  Tangle: {
+    complete: true,
+    spell: {
+      targets: [],
+      resolve: (fx) => { fx.preventCombatDamage(); for (const c of fx.attackers()) fx.skipNextUntap(c.id); },
+    },
+  },
+
+  // "If you control two or more other lands, this land enters tapped. / {T}: Add {G}. /
+  //  {X}{G}: Until end of turn, this land becomes an X/X green Hydra creature. It's still a
+  //  land. X can't be 0."
+  'Lair of the Hydra': {
+    complete: true,
+    static: {
+      etbTapped: (s, card, controller, h) => s.battlefield.filter(c => c.controller === controller && c.id !== card.id && h.isType(c, 'Land')).length >= 2,
+    },
+    abilities: {
+      animate: {
+        kind: 'activated', cost: '{X}{G}', minX: 1,
+        resolve: (fx, ctx) => fx.addMod(ctx.sourceId, { types: ['Creature'], subtypes: ['Hydra'], colors: ['G'], setPT: [ctx.x, ctx.x] }),
       },
     },
   },

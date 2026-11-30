@@ -98,7 +98,8 @@ the entry shape.
 | White Knight | ✅ 13/13 cards — `test/engine.whiteknight.test.js` |
 | Black Devotion | ✅ 14/14 cards — `test/engine.blackdevotion.test.js` |
 | Mono-Green Nissa | ✅ 15/15 cards — `test/engine.monogreen.test.js` (Nissa of Shadowed Boughs replaced by Nissa, Voice of Zendikar: color rule) |
-| other 11 decks | backlog (see `npm run sim`) |
+| Green Power | ✅ 13/13 cards — `test/engine.greenpower.test.js` |
+| other 10 decks | backlog (see `npm run sim`) |
 
 Engine machinery added for Red Aggro (reused by every later deck):
 triggered abilities on the stack (APNAP order, targets chosen when put on the stack,
@@ -149,6 +150,23 @@ Added for Mono-Green Nissa:
   (eternalize) with token copies, effects that replace a permanent's types, colors, and
   cost reductions (Ugin, the Ineffable).
 
+Added for Green Power:
+- **Combat restrictions**: "can't attack / can't block unless …" as conditions (Lovestruck
+  Beast, Rhonas), and "can't be blocked by creatures with power 2 or less" (Steel Leaf
+  Champion; power as it is when blockers are declared).
+- **Pack tactics**: total power of the creatures as they were declared as attackers.
+- **Combat damage prevention** for the turn (Tangle) — beaten by "damage can't be
+  prevented" (Stomp) — and "doesn't untap during its controller's next untap step".
+- **{X} in activated abilities** (Lair of the Hydra, with "X can't be 0").
+- **Emblems with a triggered ability** (Garruk, Unleashed −7: at the beginning of your end
+  step) — an emblem is stored as its ability key.
+- **Targets remember the object** (rule 400.7): a permanent that leaves and returns before
+  a spell resolves (e.g. undying) is no longer that spell's target. Spells with several
+  targets re-check each one (`fx.isLegalTarget`) — Primal Might doesn't pump or fight if
+  your creature is gone.
+- Look at the top N, put some onto the battlefield, the rest on the bottom (Collected
+  Company).
+
 ### Known simplifications
 
 - Cards outside finished decks: only their keywords and P/T work. The simulator lists
@@ -163,7 +181,8 @@ Added for Mono-Green Nissa:
   same target as their source (Ragavan, Goblin tokens) or the defending player
   (Phoenix Chick).
 - X is chosen as the maximum affordable when listed by `legalActions` (any X is
-  accepted by `applyAction`). Damage-assignment order follows the block order.
+  accepted by `applyAction`). Cards put on the bottom "in any order" (Collected Company)
+  keep their library order. Damage-assignment order follows the block order.
 
 ## Roadmap
 

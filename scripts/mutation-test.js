@@ -19,13 +19,13 @@ const GAME = path.join(ROOT, 'server/engine/game.js');
 const CARDS = path.join(ROOT, 'server/engine/cards/index.js');
 const MANA = path.join(ROOT, 'server/engine/mana.js');
 const CARDDB = path.join(ROOT, 'server/engine/cardDb.js');
-const TESTS = 'node --test test/engine.test.js test/engine.redaggro.test.js test/engine.whiteknight.test.js test/engine.blackdevotion.test.js test/engine.monogreen.test.js';
+const TESTS = 'node --test test/engine.test.js test/engine.redaggro.test.js test/engine.whiteknight.test.js test/engine.blackdevotion.test.js test/engine.monogreen.test.js test/engine.greenpower.test.js';
 
 const MUTATIONS = [
   // ── Core rules (M1) ──
   [GAME, 'trample excess not dealt', 'if (rem > 0 && trample && defTarget) dmg.push({ source: A, target: defTarget, n: rem });', ''],
   [GAME, 'first strike ignored', 'if (firstStrikeStep) return fs || ds;', 'if (firstStrikeStep) return false;'],
-  [GAME, "summoning sickness ignored", "&& (!c.sick || hasKw(c, 'haste')) && !hasKw(c, 'defender') && !restricted(s, c, 'cantAttack'));", "&& !hasKw(c, 'defender') && !restricted(s, c, 'cantAttack'));"],
+  [GAME, "summoning sickness ignored", "&& (!c.sick || hasKw(c, 'haste')) && !hasKw(c, 'defender') && !restricted(s, c, 'cantAttack')", "&& !hasKw(c, 'defender') && !restricted(s, c, 'cantAttack')"],
   [GAME, 'resolved spell vanishes', 'else s.players[card.owner].graveyard.push(card);', 'else {}'],
   [GAME, 'deathtouch not lethal', '(c.deathtouched && c.damage > 0)', 'false'],
   [GAME, 'flying evasion removed', "if (hasKw(attacker, 'flying') && !hasKw(blocker, 'flying') && !hasKw(blocker, 'reach')) return false;", ''],
@@ -41,7 +41,7 @@ const MUTATIONS = [
   [GAME, 'spectacle always available', 'spectacle: (s, p) => s.players[1 - p].lostLifeThisTurn,', 'spectacle: () => true,'],
   [GAME, 'impulse draw expires a turn early', 'const untilTurn = s.active === p ? s.turn + 2 : s.turn + 1;', 'const untilTurn = s.turn + 1;'],
   [GAME, "enters-tapped ignored", "if (st.etbTapped && st.etbTapped(s, card, controller, helpers(s))) card.tapped = true;", ""],
-  [GAME, "can't block ignored", "&& !staticOf(c).cantBlock && !restricted(s, c, 'cantBlock'));", "&& !restricted(s, c, 'cantBlock'));"],
+  [GAME, "can't block ignored", "&& !staticSays(s, c, 'cantBlock') && !restricted(s, c, 'cantBlock'));", "&& !restricted(s, c, 'cantBlock'));"],
   [GAME, "becomes-target event never emitted", "for (const t of targets) if (t && t.kind === 'perm') emit(", "for (const t of []) if (t && t.kind === 'perm') emit("],
   [GAME, 'scry bottom puts cards on top', 'lib.push(...bottom.map(byId));', 'lib.unshift(...bottom.map(byId));'],
   [GAME, '"this turn" life loss never resets', 'for (const P of s.players) { P.lostLifeThisTurn = false; P.permanentLeftThisTurn = false; }', 'for (const P of s.players) { P.permanentLeftThisTurn = false; }'],
@@ -125,6 +125,39 @@ const MUTATIONS = [
   [CARDS, 'Fateful Absence: caster investigates', 'fx.investigate(controller);', 'fx.investigate(ctx.controller);'],
   [CARDS, 'Adeline does not count tokens', "c.controller === card.controller && h.isType(c, 'Creature')).length", "c.controller === card.controller && !c.token && h.isType(c, 'Creature')).length"],
   [CARDS, 'Extraction Specialist reaches MV 3', "h.isCardType(c, 'Creature') && h.mv(c) <= 2", "h.isCardType(c, 'Creature') && h.mv(c) <= 3"],
+  // ── Green Power ──
+  [GAME, 'combat damage prevention ignored', 'if (opts.combat && s.preventCombatDamage && !s.noPrevention) return { dealt: 0 };', ''],
+  [GAME, "prevention beats \"can't be prevented\"", 'if (opts.combat && s.preventCombatDamage && !s.noPrevention)', 'if (opts.combat && s.preventCombatDamage)'],
+  [GAME, 'skip-untap ignored', 'if (c.skipNextUntap) { delete c.skipNextUntap; continue; }', ''],
+  [GAME, 'skip-untap lasts forever', 'if (c.skipNextUntap) { delete c.skipNextUntap; continue; }', 'if (c.skipNextUntap) { continue; }'],
+  [GAME, 'combat prevention never ends', '        s.preventCombatDamage = false;\n', ''],
+  [GAME, 'static cantAttack ignored', "&& !restricted(s, c, 'cantAttack') && !staticSays(s, c, 'cantAttack'));", "&& !restricted(s, c, 'cantAttack'));"],
+  [GAME, 'static cantBlock condition ignored', "const staticSays = (s, c, flag) => { const v = staticOf(c)[flag]; return typeof v === 'function' ? !!v(s, c, helpers(s)) : !!v; };", "const staticSays = (s, c, flag) => { const v = staticOf(c)[flag]; return v === true; };"],
+  [GAME, "can't-be-blocked-by ignored", 'if (st.cantBeBlockedBy(s, attacker, blocker, helpers(s))) return false; }', '}'],
+  [GAME, 'pack tactics counts after-declaration power', 'const attackPower = list.reduce((n, a) => n + Math.max(0, powerOf(s, find(s, a.id))), 0);', 'const attackPower = 99;'],
+  [GAME, 'emblem triggers ignored', "      if (!key.includes('#')) continue;", "      continue;"],
+  [GAME, 'emblem triggers on every end step', "emit(s, { type: 'endStep', player: a });", "emit(s, { type: 'endStep', player: s.players[a].emblems.length ? a : 1 - a });"],
+  [GAME, 'activated X may be 0', "if (!Number.isInteger(x) || x < (a.minX || 0)) fail('invalid X');", "if (!Number.isInteger(x) || x < 0) fail('invalid X');"],
+  [GAME, 'activated X not paid', "payCost(s, p, a.cost, hasManaX(a) ? x : 0,", "payCost(s, p, a.cost, 0,"],
+  [GAME, 'library bottom goes on top', "else if (to === 'libraryBottom') s.players[f.card.owner].library.push(f.card);", "else if (to === 'libraryBottom') s.players[f.card.owner].library.unshift(f.card);"],
+  [CARDS, 'Steel Leaf: power 3 blockers excluded', 'h.powerOf(blocker) <= 2', 'h.powerOf(blocker) <= 3'],
+  [CARDS, 'Lovestruck: any 1-power creature', '&& h.powerOf(c) === 1 && h.toughnessOf(c) === 1),', '&& h.powerOf(c) === 1),'],
+  [CARDS, "Lovestruck: opponent's 1/1 counts", "!s.battlefield.some(c => c.controller === card.controller && h.isType(c, 'Creature')\n        && h.powerOf(c) === 1", "!s.battlefield.some(c => h.isType(c, 'Creature')\n        && h.powerOf(c) === 1"],
+  [CARDS, 'Pack tactics at 5 power', '(s.combat.attackPower || 0) >= 6', '(s.combat.attackPower || 0) >= 5'],
+  [CARDS, 'Pack Leader pump never ends', 'fx.addMod(ctx.sourceId, { setPT: [5, 3]', 'fx.addPermanentMod(ctx.sourceId, { setPT: [5, 3]'],
+  [GAME, 'targets ignore object identity', 'if (t.oid !== undefined && c.oid !== t.oid) return false;', ''],
+  [CARDS, 'Rhonas counts itself', 'some(c => c.id !== card.id && c.controller === card.controller', 'some(c => c.controller === card.controller'],
+  [CARDS, 'Rhonas may target itself', "h.isType(c, 'Creature') && c.id !== src }],\n        resolve: (fx, ctx) => fx.pump(ctx.targets[0].id, 2, 0", "h.isType(c, 'Creature') }],\n        resolve: (fx, ctx) => fx.pump(ctx.targets[0].id, 2, 0"],
+  [CARDS, 'Primal Might fights without its creature', 'if (!fx.isLegalTarget(PRIMAL_MINE, mine)) return;', ''],
+  [CARDS, 'Primal Might pumps toughness by 0', 'fx.pump(mine.id, ctx.x, ctx.x);', 'fx.pump(mine.id, ctx.x, 0);'],
+  [CARDS, 'CoCo allows MV 4', "&& fx.mv(fx.card(id)) <= 3);", "&& fx.mv(fx.card(id)) <= 4);"],
+  [CARDS, 'CoCo rest to graveyard', "if (!ids.includes(id)) fx.move(id, ['library'], 'libraryBottom');", "if (!ids.includes(id)) fx.move(id, ['library'], 'graveyard');"],
+  [CARDS, 'Garruk −2 always +1 loyalty', '&& count(fx.opponentOf(ctx.controller)) > count(ctx.controller)) fx.addCounter', ') fx.addCounter'],
+  [CARDS, 'Garruk +1 no trample', "fx.pump(ctx.targets[0].id, 3, 3, ['trample'])", 'fx.pump(ctx.targets[0].id, 3, 3)'],
+  [CARDS, 'Garruk emblem search is mandatory', "if (option !== 'search') return;\n          const creatures", "const creatures"],
+  [CARDS, 'Tangle: no untap restriction', 'for (const c of fx.attackers()) fx.skipNextUntap(c.id);', ''],
+  [CARDS, "Lair enters untapped", "  'Lair of the Hydra': {\n    complete: true,\n    static: {\n      etbTapped:", "  'Lair of the Hydra': {\n    complete: true,\n    static: {\n      etbTappedOff:"],
+  [CARDS, 'Lair becomes X/1', 'setPT: [ctx.x, ctx.x]', 'setPT: [ctx.x, 1]'],
 ];
 
 // Crash safety: originals are backed up to disk before anything is mutated. If a previous

@@ -29,7 +29,7 @@ function fillBlocks(s, rng, tpl, wantBlock) {
   const blocks = [];
   for (const bid of R.shuffle(rng, tpl.eligible.slice())) {
     const B = G.find(s, bid);
-    const options = attackers.filter(A => G.canBlock(B, A) && wantBlock(B, A));
+    const options = attackers.filter(A => G.canBlock(B, A, s) && wantBlock(B, A));
     if (options.length) blocks.push({ blocker: bid, attacker: R.pick(rng, options).id });
   }
   // Menace: a lone blocker on a menace attacker is illegal — drop it.
@@ -90,7 +90,7 @@ function sensible(s, actions, rng) {
         const pow = G.powerOf(s, A);
         if (pow <= 0) return false;
         // Attack unless an untapped blocker would kill it without dying.
-        const badBlock = blockers.some(B => G.canBlock(B, A) && G.powerOf(s, B) >= G.toughOf(s, A) && G.toughOf(s, B) > pow);
+        const badBlock = blockers.some(B => G.canBlock(B, A, s) && G.powerOf(s, B) >= G.toughOf(s, A) && G.toughOf(s, B) > pow);
         return !badBlock || R.rand(rng) < 0.2;
       });
       return { type: first.type, player: p, attackers: attackers.map(id => ({ id, target: 'player' })) };
@@ -146,7 +146,7 @@ function sensible(s, actions, rng) {
   // Big mana abilities (Nykthos: devotion mana) before casting, when they net real mana.
   const bigMana = actions.filter(a => a.type === 'activateMana' && a.choice && G.devotion(s, p, a.choice) >= 3);
   if (bigMana.length && myMain && R.rand(rng) < 0.5) return R.pick(rng, bigMana);
-  const sane = casts.filter(a => goodTargets(s, a.targets, opp));
+  const sane = casts.filter(a => goodTargets(s, a.targets, opp, false, spellSpecs(s, a)));
   if (sane.length) {
     if (myMain) {
       const cmc = (a) => db.char(cardIn(s, a.cardId).name).cmc;
@@ -161,7 +161,7 @@ function sensible(s, actions, rng) {
   // Activated abilities, with targets that make sense for the ability.
   // Granted abilities already carry their full key; graveyard abilities aren't on the battlefield.
   const abilityOf = (a) => G.lookup(a.ability.includes('#') ? a.ability : `${prefixOf(cardIn(s, a.cardId))}#${a.ability}`);
-  const acts = actions.filter(a => a.type === 'activate' && goodTargets(s, a.targets, opp, !!abilityOf(a).beneficial));
+  const acts = actions.filter(a => a.type === 'activate' && goodTargets(s, a.targets, opp, !!abilityOf(a).beneficial, abilityOf(a).targets));
   // Planeswalkers: use a loyalty ability every turn in the main phase.
   const loyalty = acts.filter(a => abilityOf(a).loyalty !== undefined);
   if (loyalty.length && myMain && R.rand(rng) < 0.9) return R.pick(rng, loyalty);
@@ -174,11 +174,21 @@ function sensible(s, actions, rng) {
 
 const prefixOf = (c) => (c.token ? c.token.impl : c.name);
 
-/** Harmful effects should hit the opponent's things; beneficial ones our own. null = no target. */
-function goodTargets(s, targets, opp, beneficial = false) {
+/** Target specs of the spell a cast action casts (or [] if it has no implementation). */
+function spellSpecs(s, a) {
+  const impl = require('./cards')[cardIn(s, a.cardId).name];
+  const face = impl && (a.face === 'adventure' ? impl.adventure : impl.spell);
+  return (face && face.targets) || [];
+}
+
+/**
+ * Harmful effects should hit the opponent's things; beneficial ones our own. null = no
+ * target. A spec entry with beneficial: true marks that one target as ours (Primal Might).
+ */
+function goodTargets(s, targets, opp, beneficial = false, specs = []) {
   const me = 1 - opp;
-  const want = beneficial ? me : opp;
-  return targets.every(t => {
+  return targets.every((t, i) => {
+    const want = (beneficial || (specs[i] && specs[i].beneficial)) ? me : opp;
     if (!t) return true;
     if (t.kind === 'player') return t.player === want;
     if (t.kind === 'card') return true; // cards in graveyards (e.g. reanimation targets)

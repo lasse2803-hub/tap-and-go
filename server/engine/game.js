@@ -80,6 +80,7 @@ function helpers(s) {
     devotion: (p, color) => devotion(s, p, color),
     mv: (c) => (c.token ? 0 : baseChar(c).cmc),
     powerOf: (c) => powerOf(s, c),
+    toughnessOf: (c) => toughOf(s, c),
     colors: (c) => colorsOf(c),
     isIndestructible: (c) => isIndestructible(s, c),
     isBasicLand: (c) => baseChar(c).is('Land') && baseChar(c).supertypes.includes('Basic'),
@@ -231,7 +232,7 @@ function blankState(seed) {
       landsPlayed: 0, mulligans: 0, kept: false, drewFromEmpty: false, lostLifeThisTurn: false, permanentLeftThisTurn: false,
       pool: emptyPool(), emblems: [], cardCount: 0 })),
     battlefield: [], stack: [], combat: null, pending: null,
-    triggerQueue: [], delayed: [], suspended: null, resumePriority: null, noPrevention: false,
+    triggerQueue: [], delayed: [], suspended: null, resumePriority: null, noPrevention: false, preventCombatDamage: false,
     over: false, winner: null, reason: null, firstPlayer: 0, nextId: 1,
     stats: { actions: 0, casts: {}, resolvedWithoutImpl: {}, enteredWithoutImpl: {} },
   };
@@ -260,6 +261,7 @@ function resetCard(c) {
   c.controller = c.owner; c.tapped = false; c.sick = false; c.damage = 0; c.deathtouched = false; c.counters = {}; c.mods = [];
   delete c.playable; delete c.onAdventure; delete c.linked; delete c.exiledUntilLeaves;
   delete c.oid; delete c.enteredTurn; delete c.loyaltyUsedTurn; delete c.attachedTo; delete c.transformed; delete c.faceDown;
+  delete c.skipNextUntap;
 }
 
 function drawCards(s, p, n) {
@@ -357,6 +359,8 @@ function gainLife(s, p, n) {
  */
 function applyDamage(s, source, target, n, opts = {}) {
   if (!(n > 0)) return { dealt: 0 };
+  // "Prevent all combat damage that would be dealt this turn" (Tangle) — unless damage can't be prevented.
+  if (opts.combat && s.preventCombatDamage && !s.noPrevention) return { dealt: 0 };
   let ev = { source, sourceController: source ? source.controller : null, target, n, combat: !!opts.combat, asCounters: false };
   for (const perm of s.battlefield) {
     const st = staticOf(perm);
@@ -389,6 +393,16 @@ function emit(s, ev) {
       s.triggerQueue.push({ key, sourceId: c.id, sourceOid: c.oid, sourceName: c.name, controller: c.controller, ev: { ...ev } });
     }
   }
+  // Emblems with a triggered ability (Garruk, Unleashed −7). An emblem is stored as its ability key.
+  for (const p of [0, 1]) {
+    for (const key of s.players[p].emblems) {
+      if (!key.includes('#')) continue;
+      const ab = lookup(key);
+      if (ab.kind !== 'trigger' || ab.on !== ev.type) continue;
+      if (ab.match && !ab.match(s, ev, { id: null, controller: p, owner: p }, helpers(s))) continue;
+      s.triggerQueue.push({ key, sourceId: null, sourceOid: null, sourceName: `${key.split('#')[0]} emblem`, controller: p, ev: { ...ev } });
+    }
+  }
   for (const p of [0, 1]) {
     for (const c of s.players[p].graveyard) {
       const impl = IMPLS[c.name];
@@ -415,11 +429,11 @@ function placeTriggers(s) {
       return false;
     }
     s.triggerQueue.shift();
-    s.stack.push(abilityItem(t, choices[0]));
+    s.stack.push(abilityItem(s, t, choices[0]));
   }
   return true;
 }
-const abilityItem = (t, choice) => ({ kind: 'ability', key: t.key, sourceId: t.sourceId, sourceOid: t.sourceOid, sourceName: t.sourceName, controller: t.controller, targets: choice.targets, mode: choice.mode, ev: t.ev });
+const abilityItem = (s, t, choice) => ({ kind: 'ability', key: t.key, sourceId: t.sourceId, sourceOid: t.sourceOid, sourceName: t.sourceName, controller: t.controller, targets: lockTargets(s, choice.targets), mode: choice.mode, ev: t.ev });
 
 /** Ways to put a trigger on the stack: its targets, and for "choose one" triggers its mode. */
 function triggerChoices(s, t) {
@@ -459,6 +473,7 @@ function isTargetLegal(s, caster, entry, t, sourceId) {
     if (!spec.perm) return false;
     const c = find(s, t.id);
     if (!c) return false;
+    if (t.oid !== undefined && c.oid !== t.oid) return false; // 400.7: it left and came back — a new object
     if (c.controller !== caster && hasKw(c, 'hexproof')) return false;
     return !!spec.perm(s, c, caster, sourceId, helpers(s));
   }
@@ -468,6 +483,15 @@ function isTargetLegal(s, caster, entry, t, sourceId) {
     return !!f && f.zone === 'graveyard' && !!spec.card(s, f.card, caster, sourceId, helpers(s));
   }
   return false;
+}
+
+/** Targets as they go on the stack: a permanent target remembers WHICH object it was (400.7). */
+function lockTargets(s, targets) {
+  return (targets || []).map(t => {
+    if (!t) return null;
+    const c = t.kind === 'perm' ? find(s, t.id) : null;
+    return c && c.oid !== undefined ? { ...t, oid: c.oid } : { ...t };
+  });
 }
 
 function legalTargets(s, caster, entry, sourceId) {
@@ -612,6 +636,10 @@ function makeFx(s, key, ctx) {
       s.suspended.ctx.data = data || null;
     },
     noPrevention: () => { s.noPrevention = true; },
+    /** "Prevent all combat damage that would be dealt this turn." */
+    preventCombatDamage: () => { s.preventCombatDamage = true; },
+    /** "… doesn't untap during its controller's next untap step." */
+    skipNextUntap: (id) => { const c = find(s, id); if (c) c.skipNextUntap = true; },
     /** Exile the top n of p's library; p may play them until the end of p's next turn. */
     exileTopPlayable: (p, n) => {
       const P = s.players[p];
@@ -636,6 +664,8 @@ function makeFx(s, key, ctx) {
       leaveBattlefield(s, targetId, 'exile');
       if (keep) src.exiledUntilLeaves = [...(src.exiledUntilLeaves || []), targetId];
     },
+    /** Is target t (still) legal for spec entry `entry`? For spells whose targets matter one by one. */
+    isLegalTarget: (entry, t) => isTargetLegal(s, ctx.controller, entry, t, ctx.sourceId),
     canPay: (p, cost) => !!payCost(s, p, cost, 0),
     pay: (p, cost) => {
       const pay = payCost(s, p, cost, 0);
@@ -672,6 +702,7 @@ function makeFx(s, key, ctx) {
       if (to === 'battlefield') { enterBattlefield(s, f.card, opts.controller !== undefined ? opts.controller : f.card.owner, opts); return f.card; }
       delete f.card.faceDown; delete f.card.playable; delete f.card.onAdventure;
       if (to === 'libraryTop') s.players[f.card.owner].library.unshift(f.card);
+      else if (to === 'libraryBottom') s.players[f.card.owner].library.push(f.card);
       else s.players[f.card.owner][to].push(f.card);
       return f.card;
     },
@@ -683,6 +714,8 @@ function makeFx(s, key, ctx) {
       s.players[p].exile.push(c);
       return c.id;
     },
+    /** The source permanent, if it is still the same object on the battlefield (else null). */
+    sourcePermanent: () => sameObject(s, ctx.sourceId, ctx.sourceOid),
     link: (id, data) => { const c = find(s, id); if (c) c.linked = data; },
     attackTargetOf: (id) => { const a = s.combat && s.combat.attackers.find(x => x.id === id); return a ? a.target : 'player'; },
     /** Ask the controller to scry n. Must be the LAST thing a resolve() does. */
@@ -915,9 +948,12 @@ function canActivate(s, p, c, a, zone = 'battlefield') {
     if (a.loyalty !== 'X' && (c.counters.loyalty || 0) + a.loyalty < 0) return false;
   } else if (a.sorcerySpeed && !sorceryTiming(s, p)) return false;
   if (zone === 'battlefield' && a.tap && (c.tapped || (isType(c, 'Creature', s) && c.sick && !hasKw(c, 'haste')))) return false;
-  if (a.cost && !payCost(s, p, a.cost, 0, zone === 'battlefield' ? c.id : undefined, 0, !!a.tap)) return false;
+  if (a.cost && !payCost(s, p, a.cost, a.minX || 0, zone === 'battlefield' ? c.id : undefined, 0, !!a.tap)) return false;
   return true;
 }
+
+/** An {X} in an activated ability's cost (Lair of the Hydra): listed at the maximum affordable X. */
+const hasManaX = (a) => !!a.cost && parseCost(a.cost, 0).hasX;
 
 function activationOptions(s, p) {
   const out = [];
@@ -925,7 +961,9 @@ function activationOptions(s, p) {
     for (const { ability, a } of activatedOf(s, c, zone)) {
       if (!canActivate(s, p, c, a, zone)) continue;
       const removals = a.removeCounters ? counterRemovalOptions(s, p, a.removeCounters) : [null];
-      const xs = a.loyalty === 'X' ? Array.from({ length: (c.counters.loyalty || 0) + 1 }, (_, n) => n) : [undefined];
+      let xs = [undefined];
+      if (a.loyalty === 'X') xs = Array.from({ length: (c.counters.loyalty || 0) + 1 }, (_, n) => n);
+      else if (hasManaX(a)) xs = [maxX(s, p, a.cost, 0)];
       for (const targets of targetCombos(s, p, a.targets, c.id)) {
         for (const rem of removals) {
           for (const x of xs) {
@@ -944,18 +982,23 @@ function activationOptions(s, p) {
 }
 
 // ─── Combat ──────────────────────────────────────────────────────────────────
+/** A static "can't attack/block (unless …)": true, or a condition (s, card, h) => bool. */
+const staticSays = (s, c, flag) => { const v = staticOf(c)[flag]; return typeof v === 'function' ? !!v(s, c, helpers(s)) : !!v; };
+
 function eligibleAttackers(s) {
   return s.battlefield.filter(c => c.controller === s.active && isType(c, 'Creature', s) && !c.tapped
-    && (!c.sick || hasKw(c, 'haste')) && !hasKw(c, 'defender') && !restricted(s, c, 'cantAttack'));
+    && (!c.sick || hasKw(c, 'haste')) && !hasKw(c, 'defender') && !restricted(s, c, 'cantAttack') && !staticSays(s, c, 'cantAttack'));
 }
 
 function eligibleBlockers(s) {
   return s.battlefield.filter(c => c.controller !== s.active && isType(c, 'Creature', s) && !c.tapped
-    && !staticOf(c).cantBlock && !restricted(s, c, 'cantBlock'));
+    && !staticSays(s, c, 'cantBlock') && !restricted(s, c, 'cantBlock'));
 }
 
-function canBlock(blocker, attacker) {
+function canBlock(blocker, attacker, s) {
   if (hasKw(attacker, 'flying') && !hasKw(blocker, 'flying') && !hasKw(blocker, 'reach')) return false;
+  const st = staticOf(attacker); // e.g. Steel Leaf Champion: "can't be blocked by creatures with power 2 or less"
+  if (st.cantBeBlockedBy) { needState(s, attacker, 'blocking restriction'); if (st.cantBeBlockedBy(s, attacker, blocker, helpers(s))) return false; }
   return true;
 }
 
@@ -1094,7 +1137,12 @@ function runStep(s) {
     const a = s.active;
     switch (s.step) {
       case 'untap':
-        for (const c of s.battlefield) if (c.controller === a) { c.tapped = false; c.sick = false; }
+        for (const c of s.battlefield) {
+          if (c.controller !== a) continue;
+          c.sick = false;
+          if (c.skipNextUntap) { delete c.skipNextUntap; continue; } // Tangle
+          c.tapped = false;
+        }
         s.players[a].landsPlayed = 0;
         for (const P of s.players) { P.lostLifeThisTurn = false; P.permanentLeftThisTurn = false; }
         s.step = 'upkeep';
@@ -1110,7 +1158,7 @@ function runStep(s) {
         s.pending = { player: a, kind: 'attackers' };
         return;
       case 'declareBlockers':
-        if (eligibleBlockers(s).some(b => s.combat.attackers.some(at => { const A = find(s, at.id); return A && canBlock(b, A); }))) {
+        if (eligibleBlockers(s).some(b => s.combat.attackers.some(at => { const A = find(s, at.id); return A && canBlock(b, A, s); }))) {
           s.pending = { player: 1 - a, kind: 'blockers' };
           return;
         }
@@ -1126,6 +1174,7 @@ function runStep(s) {
         return givePriority(s, a);
       case 'end':
         fireDelayed(s, 'end');       // "at the beginning of the next end step" (e.g. blitz)
+        emit(s, { type: 'endStep', player: a }); // "at the beginning of your end step"
         return givePriority(s, a);
       case 'cleanup': {
         const excess = s.players[a].hand.length - MAX_HAND;
@@ -1136,6 +1185,7 @@ function runStep(s) {
           c.mods = modsOf(c).filter(m => m.until !== 'eot' && modActive(s, c, m));
         }
         s.noPrevention = false;
+        s.preventCombatDamage = false;
         s.combat = null;
         emptyPools(s);
         s.active = 1 - a;
@@ -1364,7 +1414,7 @@ function applyAction(s, action) {
         && (o.mode === undefined ? action.mode === undefined : o.mode === action.mode));
       if (!chosen) fail('not one of the offered target choices');
       const t = s.triggerQueue.shift();
-      s.stack.push(abilityItem(t, chosen));
+      s.stack.push(abilityItem(s, t, chosen));
       s.pending = null;
       givePriority(s, s.resumePriority);
       return s;
@@ -1409,7 +1459,9 @@ function applyAction(s, action) {
         }
       }
       for (const a of list) { const c = find(s, a.id); if (!hasKw(c, 'vigilance')) c.tapped = true; }
-      s.combat = { attackers: list.map(a => ({ id: a.id, target: a.target })), blocks: [], blockedIds: [] };
+      // Pack tactics looks at the total power as attackers were declared.
+      const attackPower = list.reduce((n, a) => n + Math.max(0, powerOf(s, find(s, a.id))), 0);
+      s.combat = { attackers: list.map(a => ({ id: a.id, target: a.target })), blocks: [], blockedIds: [], attackPower };
       for (const a of list) emit(s, { type: 'attacks', attackerId: a.id });
       if (list.length) emit(s, { type: 'attackWith', player: s.active, count: list.length });
       givePriority(s, s.active);
@@ -1424,7 +1476,7 @@ function applyAction(s, action) {
       for (const b of blocks) {
         if (!eligible.has(b.blocker)) fail(`${b.blocker} cannot block`);
         if (!attackerIds.has(b.attacker)) fail(`${b.attacker} is not attacking`);
-        if (!canBlock(find(s, b.blocker), find(s, b.attacker))) fail(`${b.blocker} cannot block ${b.attacker} (evasion)`);
+        if (!canBlock(find(s, b.blocker), find(s, b.attacker), s)) fail(`${b.blocker} cannot block ${b.attacker} (evasion)`);
       }
       for (const id of attackerIds) {
         const n = blocks.filter(b => b.attacker === id).length;
@@ -1479,7 +1531,7 @@ function applyAction(s, action) {
         removeFromZone(s, p, card);
         delete card.playable; delete card.onAdventure;
         card.controller = p;
-        s.stack.push({ kind: 'spell', card, controller: p, face, alt, targets: targets.map(t => (t ? { ...t } : null)), x, phyrexianLife: pay.life / 2 });
+        s.stack.push({ kind: 'spell', card, controller: p, face, alt, targets: lockTargets(s, targets), x, phyrexianLife: pay.life / 2 });
         s.stats.casts[card.name] = (s.stats.casts[card.name] || 0) + 1;
         s.passes = 0;
         emit(s, { type: 'cast', player: p, cardId: card.id, noncreature: !f.types.includes('Creature') });
@@ -1515,6 +1567,9 @@ function applyAction(s, action) {
         if (a.loyalty === 'X') {
           x = action.x;
           if (!Number.isInteger(x) || x < 0 || x > (c.counters.loyalty || 0)) fail('invalid X');
+        } else if (hasManaX(a)) {
+          x = action.x;
+          if (!Number.isInteger(x) || x < (a.minX || 0)) fail('invalid X'); // e.g. "X can't be 0"
         }
         const targets = action.targets || [];
         validateTargets(s, p, a.targets || [], targets, `${c.name} ability`, c.id);
@@ -1522,7 +1577,7 @@ function applyAction(s, action) {
           const want = JSON.stringify((action.removeFrom || []).slice().sort());
           if (!counterRemovalOptions(s, p, a.removeCounters).some(o => JSON.stringify(o.slice().sort()) === want)) fail('invalid counters to remove');
         }
-        const pay = a.cost ? payCost(s, p, a.cost, 0, zone === 'battlefield' ? c.id : undefined, 0, !!a.tap) : { tap: [], life: 0, fromPool: {}, excess: {} };
+        const pay = a.cost ? payCost(s, p, a.cost, hasManaX(a) ? x : 0, zone === 'battlefield' ? c.id : undefined, 0, !!a.tap) : { tap: [], life: 0, fromPool: {}, excess: {} };
         if (!pay) fail(`cannot pay ${a.cost}`);
         applyPayment(s, p, pay);
         if (a.removeCounters) for (const id of action.removeFrom) find(s, id).counters[a.removeCounters.type] -= 1;
@@ -1533,7 +1588,7 @@ function applyAction(s, action) {
           c.loyaltyUsedTurn = s.turn;
           ev = { loyalty: c.counters.loyalty }; // last known loyalty, if it leaves before resolving
         }
-        const item = { kind: 'ability', key: entry.key, sourceId: c.id, sourceOid: c.oid || null, sourceName: c.name, controller: p, targets, ev, x };
+        const item = { kind: 'ability', key: entry.key, sourceId: c.id, sourceOid: c.oid || null, sourceName: c.name, controller: p, targets: lockTargets(s, targets), ev, x };
         if (a.sacrifice) leaveBattlefield(s, c.id, 'graveyard');
         if (a.exileSelf) { P.graveyard.splice(P.graveyard.indexOf(c), 1); P.exile.push(c); } // e.g. eternalize
         s.stack.push(item);
