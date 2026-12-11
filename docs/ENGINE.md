@@ -108,7 +108,8 @@ the entry shape.
 | Mono-Green Nissa (Level 3, parked) | ✅ 15/15 cards — `test/engine.monogreen.test.js` (Nissa of Shadowed Boughs replaced by Nissa, Voice of Zendikar: color rule) |
 | Green Power | ✅ 13/13 cards — `test/engine.greenpower.test.js` |
 | Blue Control | ✅ 12/12 cards — `test/engine.bluecontrol.test.js` |
-| other 7 preset decks | backlog (see `npm run sim`) |
+| Azorius Control | ✅ 20/20 cards — `test/engine.azorius.test.js` |
+| other 6 preset decks | backlog (see `npm run sim`) |
 
 Engine machinery added for Red Aggro (reused by every later deck):
 triggered abilities on the stack (APNAP order, targets chosen when put on the stack,
@@ -196,11 +197,31 @@ Added for Blue Control:
   (`detached` — fixes Garruk, Unleashed's emblem ability firing from Garruk himself).
 - **Casting without paying its mana cost during a resolution** (Jace −8), either face.
 
+Added for Azorius Control:
+- **Casting-timing restrictions**: "each opponent can cast spells only any time they could
+  cast a sorcery" (Teferi, Time Raveler — also stops free casts during a resolution) and
+  "until your next turn, you may cast sorcery spells as though they had flash" (a timed
+  effect, `fx.timedEffect`, that ends at its controller's next turn).
+- **"Choose one or more" spells** (Farewell): a cast action carries `modes` (ascending
+  indexes, at least one); every non-empty mode set is offered; free casts too.
+- **`draw` events** for each card drawn after the game starts (Teferi, Hero of Dominaria's
+  emblem), a delayed "untap up to two lands" (not targeted: any lands), and putting a
+  permanent into its owner's library N-th from the top (`fx.tuck`).
+- **Emblems with a static ability** (Elspeth −7: +2/+2 and flying) as derived modifiers,
+  refreshed when a permanent enters and before every state-based-action check.
+- **Map tokens and explore** (Get Lost), noncreature spell targets ("counter target
+  noncreature spell"), shuffle a permanent and a graveyard into the library (Elixir).
+- **Lands**: shock lands (`playLand` with `payLife: true` — pay 2 life or it enters tapped),
+  check lands, slow lands, a creature land with flying and vigilance, and **pain lands** in
+  the payment solver: it uses their {C} for generic mana and prefers painless sources;
+  making {W}/{U} for a colored symbol deals 1 damage to you.
+
 ### Known simplifications
 
 - Cards outside finished decks: only their keywords and P/T work. The simulator lists
   them by how often they were played.
-- Lands outside finished decks: enters-tapped conditions, pain-land damage, pathway face
+- A shock land put onto the battlefield other than by playing it enters tapped (no life
+  payment offered). Lands outside finished decks: enters-tapped conditions, pain-land damage, pathway face
   choice (treated as either color), creature lands, utility abilities. Nykthos taps for
   {C} only.
 - `*`-power/toughness creatures (Adeline, Burrowguard Mentor, Tymaret) count as 0.

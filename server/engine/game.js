@@ -86,6 +86,8 @@ function helpers(s) {
     isBasicLand: (c) => baseChar(c).is('Land') && baseChar(c).supertypes.includes('Basic'),
     isPermanentCard: (c) => baseChar(c).isPermanent,
     card: (id) => find(s, id) || (findAnywhere(s, id) || {}).card || null,
+    /** Card types of a spell on the stack (its cast face). */
+    spellTypes: (it) => (it.kind === 'spell' ? faceInfo(it.card, it.face, it.alt).types.slice() : []),
   };
 }
 
@@ -120,6 +122,23 @@ const find = (s, id) => s.battlefield.find(c => c.id === id);
 /** Indestructible, incl. from emblems (Nissa −8: "Lands you control have indestructible"). */
 const isIndestructible = (s, c) => hasKw(c, 'indestructible')
   || (isType(c, 'Land', s) && s.players[c.controller].emblems.includes('landsIndestructible'));
+
+/** Emblems with a static ability over your creatures (Elspeth, Sun's Champion −7). */
+const EMBLEM_STATICS = {
+  creaturesPlus2Flying: { power: 2, toughness: 2, keywords: ['flying'] },
+};
+/**
+ * Continuous effects from emblems apply to every creature their owner controls, also ones
+ * that enter later. They are kept as `derived` mods, recomputed before every SBA check and
+ * when a permanent enters (so any characteristic query sees them).
+ */
+function refreshDerived(s, only) {
+  for (const c of only ? [only] : s.battlefield) {
+    c.mods = modsOf(c).filter(m => !m.derived);
+    if (!isType(c, 'Creature', s)) continue;
+    for (const e of s.players[c.controller].emblems) if (EMBLEM_STATICS[e]) c.mods.push({ derived: true, ...EMBLEM_STATICS[e] });
+  }
+}
 
 /** Devotion to a color: mana symbols of that color among mana costs of p's permanents. */
 function devotion(s, p, color) {
@@ -242,7 +261,7 @@ function blankState(seed) {
       landsPlayed: 0, mulligans: 0, kept: false, drewFromEmpty: false, lostLifeThisTurn: false, permanentLeftThisTurn: false,
       pool: emptyPool(), emblems: [], cardCount: 0 })),
     battlefield: [], stack: [], combat: null, pending: null,
-    triggerQueue: [], delayed: [], timedTriggers: [], suspended: null, resumePriority: null, noPrevention: false, preventCombatDamage: false,
+    triggerQueue: [], delayed: [], timedTriggers: [], timedEffects: [], suspended: null, resumePriority: null, noPrevention: false, preventCombatDamage: false,
     over: false, winner: null, reason: null, firstPlayer: 0, nextId: 1,
     stats: { actions: 0, casts: {}, resolvedWithoutImpl: {}, enteredWithoutImpl: {} },
   };
@@ -279,6 +298,7 @@ function drawCards(s, p, n) {
   for (let i = 0; i < n; i++) {
     if (!P.library.length) { P.drewFromEmpty = true; return; }
     P.hand.push(P.library.shift());
+    if (s.turn > 0) emit(s, { type: 'draw', player: p });
   }
 }
 
@@ -304,7 +324,11 @@ function enterBattlefield(s, card, controller, opts = {}) {
   if (opts.tapped) card.tapped = true;
   for (const [k, n] of Object.entries(opts.counters || {})) card.counters[k] = (card.counters[k] || 0) + n;
   for (const m of opts.mods || []) card.mods.push({ ...m });
+  if (st.etbPayLife) { // shock lands: "you may pay 2 life. If you don't, it enters tapped."
+    if (opts.payLife) loseLife(s, controller, st.etbPayLife); else card.tapped = true;
+  }
   s.battlefield.push(card);
+  refreshDerived(s, card);
   if (opts.attacking && s.combat) s.combat.attackers.push({ id: card.id, target: opts.attacking });
   if (!card.token && unimplementedText(card.name)) s.stats.enteredWithoutImpl[card.name] = (s.stats.enteredWithoutImpl[card.name] || 0) + 1;
   emit(s, { type: 'etb', cardId: card.id });
@@ -569,7 +593,7 @@ function allTargetsIllegal(s, controller, specList, targets, sourceId) {
 }
 
 // ─── Effects API for card implementations (./cards) ──────────────────────────
-const plainCtx = (ctx) => ({ controller: ctx.controller, sourceId: ctx.sourceId, sourceOid: ctx.sourceOid || null, sourceName: ctx.sourceName, targets: ctx.targets, ev: ctx.ev || null, x: ctx.x || 0, manaSpent: ctx.manaSpent || 0, data: ctx.data || null });
+const plainCtx = (ctx) => ({ controller: ctx.controller, sourceId: ctx.sourceId, sourceOid: ctx.sourceOid || null, sourceName: ctx.sourceName, targets: ctx.targets, ev: ctx.ev || null, x: ctx.x || 0, manaSpent: ctx.manaSpent || 0, modes: ctx.modes || null, data: ctx.data || null });
 
 /**
  * Delayed triggers. 'endCombat' fires at the next end of combat; 'end' at the beginning of
@@ -724,7 +748,19 @@ function makeFx(s, key, ctx) {
       applyDamage(s, B, { kind: 'perm', id: A.id }, pb);
     },
     transform: (id) => { const c = find(s, id); if (c && db.char(c.name).back) c.transformed = !c.transformed; },
-    emblem: (p, name) => s.players[p].emblems.push(name),
+    emblem: (p, name) => { s.players[p].emblems.push(name); refreshDerived(s); },
+    /** "Until your next turn …" effects that aren't triggers (Teferi, Time Raveler +1). */
+    timedEffect: (kind) => s.timedEffects.push({ kind, controller: ctx.controller, createdTurn: s.turn }),
+    /** Put a permanent into its owner's library `fromTop` cards down (0 = top); tokens cease to exist. */
+    tuck: (id, fromTop) => {
+      const c = find(s, id);
+      if (!c) return;
+      const card = leaveBattlefield(s, id, 'library');
+      if (card.token) return;
+      const lib = s.players[card.owner].library;
+      lib.splice(lib.indexOf(card), 1);
+      lib.splice(Math.min(fromTop, lib.length), 0, card);
+    },
     library: (p) => s.players[p].library.slice(),
     shuffle: (p) => R.shuffle(s, s.players[p].library),
     /** Move a card (by id) from one of its owner's zones to another; returns it or null. */
@@ -794,25 +830,30 @@ function makeFx(s, key, ctx) {
       if (!f0) return [];
       const card = f0.card, out = [];
       if (baseChar(card).is('Land')) return out;
+      if (s.battlefield.some(c => c.controller !== ctx.controller && staticOf(c).opponentsSorcerySpeed)) return out;
       for (const face of ['main', ...(baseChar(card).adventure ? ['adventure'] : [])]) {
         const f = faceInfo(card, face, null);
-        for (const targets of targetCombos(s, ctx.controller, f.impl && f.impl.targets, card.id)) out.push({ face, targets });
+        const modeSets = f.impl && f.impl.modes ? modeSubsets(f.impl.modes.length) : [undefined];
+        for (const targets of targetCombos(s, ctx.controller, f.impl && f.impl.targets, card.id)) {
+          for (const modes of modeSets) out.push(modes ? { face, targets, modes } : { face, targets });
+        }
       }
       return out;
     },
     /** Cast a card (from wherever it is) without paying its mana cost, during resolution. */
-    castFree: (cardId, face, targets) => {
+    castFree: (cardId, face, targets, modes) => {
       const f0 = findAnywhere(s, cardId);
-      if (f0) putSpellOnStack(s, ctx.controller, f0.card, { face, targets, x: 0 });
+      if (f0) putSpellOnStack(s, ctx.controller, f0.card, { face, targets, x: 0, modes });
     },
     /** The source permanent, if it is still the same object on the battlefield (else null). */
     sourcePermanent: () => sameObject(s, ctx.sourceId, ctx.sourceOid),
     link: (id, data) => { const c = find(s, id); if (c) c.linked = data; },
     attackTargetOf: (id) => { const a = s.combat && s.combat.attackers.find(x => x.id === id); return a ? a.target : 'player'; },
     /** Ask the controller to scry n. Must be the LAST thing a resolve() does. */
-    scry: (p, n) => {
+    scry: (p, n, cont) => {
       const cards = s.players[p].library.slice(0, n).map(c => c.id);
-      if (cards.length) suspend({ player: p, kind: 'scry', cards }, null);
+      if (cards.length) suspend({ player: p, kind: 'scry', cards }, cont || null);
+      else if (cont) lookup(key)[cont](fx, ctx, null);
     },
     /** Ask a choice; answer goes to holder[contName](fx, ctx, option). Must be LAST in resolve(). */
     ask: (p, options, contName, prompt, data) => {
@@ -855,7 +896,7 @@ function manaSources(s, p, excludeId) {
     const units = manaUnits(s, c);
     if (!units) continue;
     if (isType(c, 'Creature', s) && c.sick && !hasKw(c, 'haste')) continue;
-    out.push({ id: c.id, units });
+    out.push({ id: c.id, units, pain: staticOf(c).painColors || null });
   }
   return out;
 }
@@ -880,6 +921,7 @@ function payCost(s, p, costStr, x, avoidId, extra = 0, strict = false) {
 function applyPayment(s, p, pay) {
   const P = s.players[p];
   for (const id of pay.tap) find(s, id).tapped = true;
+  for (const id of pay.pain || []) applyDamage(s, find(s, id), { kind: 'player', player: p }, 1); // pain lands
   for (const c of POOL_COLORS) P.pool[c] += (pay.excess[c] || 0) - (pay.fromPool[c] || 0);
   loseLife(s, p, pay.life);
 }
@@ -909,6 +951,13 @@ function manaAbilityOptions(s, p) {
 
 // ─── Casting & playing ───────────────────────────────────────────────────────
 const isMain = (s) => s.step === 'main1' || s.step === 'main2';
+/** Can p cast this face right now (timing only)? */
+function canCastNow(s, p, f) {
+  const opponentLock = s.battlefield.some(c => c.controller !== p && staticOf(c).opponentsSorcerySpeed); // Teferi, Time Raveler
+  if (opponentLock) return sorceryTiming(s, p);
+  const sorceryFlash = f.types.includes('Sorcery') && s.timedEffects.some(e => e.kind === 'sorceryFlash' && e.controller === p);
+  return f.types.includes('Instant') || f.flash || sorceryFlash || sorceryTiming(s, p);
+}
 const sorceryTiming = (s, p) => p === s.active && isMain(s) && s.stack.length === 0;
 
 const ALT_CONDITIONS = {
@@ -985,14 +1034,24 @@ function castOptions(s, p, src) {
     for (const alt of alts) {
       const f = faceInfo(card, face, alt);
       if (!f) continue;
-      if (!(f.types.includes('Instant') || f.flash) && !sorceryTiming(s, p)) continue;
+      if (!canCastNow(s, p, f)) continue;
       const extra = costDelta(s, p, f);
       const x = parseCost(f.cost, 0).hasX ? maxX(s, p, f.cost, extra) : 0;
       if (x < 0 || !payCost(s, p, f.cost, x, undefined, extra)) continue;
       const cas = face === 'main' ? [null, ...casualtyOptions(s, p, card)] : [null];
-      for (const targets of targetCombos(s, p, f.impl && f.impl.targets, card.id)) for (const casualty of cas) out.push({ face, alt, targets, x, casualty });
+      const modeSets = f.impl && f.impl.modes ? modeSubsets(f.impl.modes.length) : [undefined];
+      for (const targets of targetCombos(s, p, f.impl && f.impl.targets, card.id)) {
+        for (const casualty of cas) for (const modes of modeSets) out.push({ face, alt, targets, x, casualty, modes });
+      }
     }
   }
+  return out;
+}
+
+/** "Choose one or more": every non-empty set of mode indexes (ascending). */
+function modeSubsets(n) {
+  const out = [];
+  for (let m = 1; m < (1 << n); m++) out.push([...Array(n).keys()].filter(i => m & (1 << i)));
   return out;
 }
 
@@ -1171,6 +1230,7 @@ function endGame(s, losers, reason) {
 
 function checkSBA(s) {
   for (let guard = 0; guard < 100; guard++) {
+    refreshDerived(s);
     const losers = [], why = [];
     for (const p of [0, 1]) {
       const P = s.players[p];
@@ -1243,6 +1303,7 @@ function runStep(s) {
     switch (s.step) {
       case 'untap':
         s.timedTriggers = s.timedTriggers.filter(e => !(e.controller === a && e.createdTurn < s.turn)); // "until your next turn"
+        s.timedEffects = s.timedEffects.filter(e => !(e.controller === a && e.createdTurn < s.turn));
         for (const c of s.battlefield) {
           if (c.controller !== a) continue;
           c.sick = false;
@@ -1355,11 +1416,12 @@ function spellMv(card, face, x) {
 }
 
 /** Put a spell on the stack as cast by p (also used for "cast without paying"). */
-function putSpellOnStack(s, p, card, { face = 'main', alt = null, targets = [], x = 0, phyrexianLife = 0, manaSpent = 0 }) {
+function putSpellOnStack(s, p, card, { face = 'main', alt = null, targets = [], x = 0, phyrexianLife = 0, manaSpent = 0, modes }) {
   removeFromZone(s, card);
   delete card.playable; delete card.onAdventure;
   card.controller = p;
   const item = pushStack(s, { kind: 'spell', card, controller: p, face, alt, targets: lockTargets(s, targets), x, phyrexianLife, manaSpent });
+  if (modes) item.modes = modes.slice();
   s.stats.casts[card.name] = (s.stats.casts[card.name] || 0) + 1;
   const f = faceInfo(card, face, alt);
   emit(s, { type: 'cast', player: p, cardId: card.id, noncreature: !f.types.includes('Creature'), mv: spellMv(card, face, x), stackId: item.sid });
@@ -1409,7 +1471,7 @@ function resolveTop(s) {
     fizzled = allTargetsIllegal(s, item.controller, f.impl.targets || [], item.targets, card.id);
     if (!fizzled) {
       const key = `${card.name}#${item.face === 'adventure' ? 'adventure' : 'spell'}`;
-      const ctx = { controller: item.controller, sourceId: card.id, sourceOid: null, sourceName: card.name, targets: item.targets, ev: null, x: item.x || 0, manaSpent: item.manaSpent || 0, source: card };
+      const ctx = { controller: item.controller, sourceId: card.id, sourceOid: null, sourceName: card.name, targets: item.targets, ev: null, x: item.x || 0, manaSpent: item.manaSpent || 0, modes: item.modes || null, source: card };
       f.impl.resolve(makeFx(s, key, ctx), ctx);
     }
   } else {
@@ -1471,12 +1533,17 @@ function legalActions(s) {
     case 'priority': {
       const acts = [{ type: 'pass', player: p }];
       for (const src of castSources(s, p)) {
-        if (canPlayLand(s, p, src)) acts.push({ type: 'playLand', player: p, cardId: src.card.id });
+        if (canPlayLand(s, p, src)) {
+          acts.push({ type: 'playLand', player: p, cardId: src.card.id });
+          const pl = staticOf(src.card).etbPayLife;
+          if (pl && P.life >= pl) acts.push({ type: 'playLand', player: p, cardId: src.card.id, payLife: true });
+        }
         for (const o of castOptions(s, p, src)) {
           const a = { type: 'cast', player: p, cardId: src.card.id, targets: o.targets, x: o.x };
           if (o.face !== 'main') a.face = o.face;
           if (o.alt) a.alt = o.alt;
           if (o.casualty) a.casualty = o.casualty;
+          if (o.modes) a.modes = o.modes;
           acts.push(a);
         }
       }
@@ -1661,9 +1728,11 @@ function applyAction(s, action) {
       if (action.type === 'playLand') {
         const src = castSources(s, p).find(x => x.card.id === action.cardId);
         if (!src || !canPlayLand(s, p, src)) fail('cannot play that land now');
+        const pl = staticOf(src.card).etbPayLife;
+        if (action.payLife && !(pl && P.life >= pl)) fail('cannot pay life for that land');
         removeFromZone(s, src.card);
         P.landsPlayed += 1;
-        enterBattlefield(s, src.card, p);
+        enterBattlefield(s, src.card, p, { payLife: !!action.payLife });
         s.passes = 0;
         givePriority(s, p);
         return s;
@@ -1681,12 +1750,18 @@ function applyAction(s, action) {
         if (alt && (face !== 'main' || !altsFor(s, p, card, src.from).includes(alt))) fail(`alternative cost ${alt} not available`);
         const f = faceInfo(card, face, alt);
         if (!f) fail('unknown cost');
-        if (!(f.types.includes('Instant') || f.flash) && !sorceryTiming(s, p)) fail(`cannot cast ${f.name} now`);
+        if (!canCastNow(s, p, f)) fail(`cannot cast ${f.name} now`);
         const x = action.x || 0;
         if (!Number.isInteger(x) || x < 0) fail('invalid X');
         if (x > 0 && !parseCost(f.cost, 0).hasX) fail('X given for a spell without X');
         const targets = action.targets || [];
         validateTargets(s, p, (f.impl && f.impl.targets) || [], targets, f.name, card.id);
+        let modes;
+        if (f.impl && f.impl.modes) {
+          modes = action.modes;
+          const valid = Array.isArray(modes) && modes.length > 0 && modes.every((m, i) => Number.isInteger(m) && m >= 0 && m < f.impl.modes.length && (i === 0 || m > modes[i - 1]));
+          if (!valid) fail('choose one or more modes (ascending, no repeats)');
+        } else if (action.modes !== undefined) fail('this spell has no modes');
         const casualty = action.casualty || null; // additional cost: sacrifice a creature with power N+
         if (casualty && (face !== 'main' || !casualtyOptions(s, p, card).includes(casualty))) fail('invalid casualty');
         const delta = costDelta(s, p, f);
@@ -1697,7 +1772,7 @@ function applyAction(s, action) {
         if (casualty) leaveBattlefield(s, casualty, 'graveyard');
         const spent = parseCost(f.cost, x);
         spent.generic = Math.max(0, spent.generic + delta);
-        const item = putSpellOnStack(s, p, card, { face, alt, targets, x, phyrexianLife: pay.life / 2, manaSpent: totalMana(spent) - pay.life / 2 });
+        const item = putSpellOnStack(s, p, card, { face, alt, targets, x, phyrexianLife: pay.life / 2, manaSpent: totalMana(spent) - pay.life / 2, modes });
         if (casualty) {
           s.triggerQueue.push({ key: '#casualty', sourceId: card.id, sourceOid: null, sourceName: card.name, controller: p,
             ev: { type: 'casualty', spell: { name: card.name, face, targets: item.targets.map(t => (t ? { ...t } : null)), x } } });
@@ -1779,7 +1854,7 @@ function applyAction(s, action) {
 module.exports = {
   createGame, legalActions, applyAction,
   // exposed for tests, invariants and the bot
-  STEPS, IMPLEMENTED_KEYWORDS, unimplementedText, powerOf, toughOf, hasKw, isType, find, baseChar, staticOf,
+  STEPS, IMPLEMENTED_KEYWORDS, unimplementedText, powerOf, toughOf, hasKw, isType, find, baseChar, staticOf, helpers,
   isIndestructible, colorsOf, manaUnits,
   lookup, devotion, eligibleAttackers, eligibleBlockers, canBlock, manaSources, checkSBA, blankState, newCard,
   enterBattlefield, runStep, givePriority, MAX_HAND,

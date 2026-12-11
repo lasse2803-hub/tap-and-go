@@ -19,7 +19,7 @@ const GAME = path.join(ROOT, 'server/engine/game.js');
 const CARDS = path.join(ROOT, 'server/engine/cards/index.js');
 const MANA = path.join(ROOT, 'server/engine/mana.js');
 const CARDDB = path.join(ROOT, 'server/engine/cardDb.js');
-const TESTS = 'node --test test/engine.test.js test/engine.redaggro.test.js test/engine.whiteknight.test.js test/engine.blackdevotion.test.js test/engine.monogreen.test.js test/engine.greenpower.test.js test/engine.bluecontrol.test.js';
+const TESTS = 'node --test test/engine.test.js test/engine.redaggro.test.js test/engine.whiteknight.test.js test/engine.blackdevotion.test.js test/engine.monogreen.test.js test/engine.greenpower.test.js test/engine.bluecontrol.test.js test/engine.azorius.test.js';
 
 const MUTATIONS = [
   // ── Core rules (M1) ──
@@ -188,6 +188,51 @@ const MUTATIONS = [
   [CARDS, 'Hullbreaker may bounce your spells', 'spell: (s, it, ctrl) => it.kind === \'spell\' && it.controller !== ctrl', 'spell: (s, it) => it.kind === \'spell\''],
   [CARDS, 'ward from your own spells', "ev.targetId === c.id && ev.controller !== c.controller,", "ev.targetId === c.id,"],
   [CARDS, 'ward costs {2}', "counterUnlessPays(fx, ctx.ev.stackId, ctx.ev.controller, '{3}')", "counterUnlessPays(fx, ctx.ev.stackId, ctx.ev.controller, '{2}')"],
+  // ── Azorius Control ──
+  [GAME, 'no draw events', "    if (s.turn > 0) emit(s, { type: 'draw', player: p });\n", ''],
+  [GAME, 'emblem statics not applied', 'for (const e of s.players[c.controller].emblems) if (EMBLEM_STATICS[e])', 'for (const e of []) if (EMBLEM_STATICS[e])'],
+  // (Refreshing on entering is not separately observable yet: the SBA refresh follows.)
+  [GAME, 'emblem statics not refreshed at SBA', 'for (let guard = 0; guard < 100; guard++) {\n    refreshDerived(s);', 'for (let guard = 0; guard < 100; guard++) {'],
+  [GAME, "Time Raveler lock ignored", 'if (opponentLock) return sorceryTiming(s, p);', ''],
+  [GAME, 'Time Raveler locks its controller', 's.battlefield.some(c => c.controller !== p && staticOf(c).opponentsSorcerySpeed); // Teferi', 's.battlefield.some(c => staticOf(c).opponentsSorcerySpeed); // Teferi'],
+  [GAME, 'sorcery flash ignored', "const sorceryFlash = f.types.includes('Sorcery') && s.timedEffects.some(", "const sorceryFlash = false && s.timedEffects.some("],
+  [GAME, 'timed effects never expire', '        s.timedEffects = s.timedEffects.filter(e => !(e.controller === a && e.createdTurn < s.turn));\n', ''],
+  [GAME, 'shock land always untapped', 'if (opts.payLife) loseLife(s, controller, st.etbPayLife); else card.tapped = true;', 'if (opts.payLife) loseLife(s, controller, st.etbPayLife);'],
+  [GAME, 'shock land payment free', 'if (opts.payLife) loseLife(s, controller, st.etbPayLife); else', 'if (opts.payLife) {} else'],
+  [GAME, 'shock land pay offered at any life', "if (pl && P.life >= pl) acts.push({ type: 'playLand', player: p, cardId: src.card.id, payLife: true });", "if (pl) acts.push({ type: 'playLand', player: p, cardId: src.card.id, payLife: true });"],
+  [GAME, 'tuck puts it on top', 'lib.splice(Math.min(fromTop, lib.length), 0, card);', 'lib.unshift(card);'],
+  [GAME, 'modes may be empty', 'const valid = Array.isArray(modes) && modes.length > 0 &&', 'const valid = Array.isArray(modes) &&'],
+  [GAME, 'modes may repeat', '&& (i === 0 || m > modes[i - 1]));', ');'],
+  [GAME, 'pain lands never hurt', "for (const id of pay.pain || []) applyDamage(s, find(s, id), { kind: 'player', player: p }, 1); // pain lands", ''],
+  [MANA, 'pain lands hurt for generic too', "const hurts = (src, color) => !!src.pain && src.pain.includes(color);", "const hurts = (src) => !!src.pain;"],
+  [MANA, 'pain lands preferred', '(!!a.pain - !!b.pain) || ', '(!!b.pain - !!a.pain) || '],
+  [CARDS, 'Teferi +1 untaps now', "fx.delayed('end', 'Teferi, Hero of Dominaria#untapLands'); },", "fx.delayed('endCombat', 'Teferi, Hero of Dominaria#untapLands'); },"],
+  [CARDS, 'Teferi untaps up to three', "{ min: 0, max: 2, cont: 'onUntap'", "{ min: 0, max: 3, cont: 'onUntap'"],
+  [CARDS, 'Teferi −3 second from the top', 'fx.tuck(ctx.targets[0].id, 2)', 'fx.tuck(ctx.targets[0].id, 1)'],
+  [CARDS, 'Teferi −3 hits lands', "targets: [{ perm: (s, c, ctrl, src, h) => !h.isType(c, 'Land') }],\n        resolve: (fx, ctx) => fx.tuck", "targets: [{ perm: () => true }],\n        resolve: (fx, ctx) => fx.tuck"],
+  [CARDS, 'Teferi emblem on any draw', "on: 'draw', match: (s, ev, c) => ev.player === c.controller,", "on: 'draw', match: () => true,"],
+  [CARDS, 'Teferi emblem may exile your own', "targets: [{ perm: (s, c, ctrl) => c.controller !== ctrl }],\n        resolve: (fx, ctx) => fx.exile", "targets: [{ perm: () => true }],\n        resolve: (fx, ctx) => fx.exile"],
+  [CARDS, 'Time Raveler −3 no draw', 'if (ctx.targets[0]) fx.bounce(ctx.targets[0].id); fx.draw(ctx.controller, 1);', 'if (ctx.targets[0]) fx.bounce(ctx.targets[0].id);'],
+  [CARDS, 'Time Raveler −3 hits lands', "targets: [{ upTo: true, perm: (s, c, ctrl, src, h) => ['Artifact', 'Creature', 'Enchantment'].some(t => h.isType(c, t)) }],", "targets: [{ upTo: true, perm: () => true }],"],
+  [CARDS, 'Elspeth makes two Soldiers', 'for (let i = 0; i < 3; i++) fx.createToken(ctx.controller, SOLDIER);', 'for (let i = 0; i < 2; i++) fx.createToken(ctx.controller, SOLDIER);'],
+  [CARDS, 'Elspeth −3 power 5+', 'fx.creatures().filter(x => fx.powerOf(x) >= 4)', 'fx.creatures().filter(x => fx.powerOf(x) >= 5)'],
+  [GAME, 'Elspeth emblem no flying', "creaturesPlus2Flying: { power: 2, toughness: 2, keywords: ['flying'] },", "creaturesPlus2Flying: { power: 2, toughness: 2, keywords: [] },"],
+  [CARDS, 'Absorb gains no life', 'fx.counter(ctx.targets[0].id); fx.gainLife(ctx.controller, 3);', 'fx.counter(ctx.targets[0].id);'],
+  [CARDS, "Dovin's Veto counters creature spells", "it.kind === 'spell' && !h.spellTypes(it).includes('Creature') }],", "it.kind === 'spell' }],"],
+  [CARDS, "Dovin's Veto can be countered", "  \"Dovin's Veto\": {\n    complete: true,\n    static: { cantBeCountered: true },", "  \"Dovin's Veto\": {\n    complete: true,\n    static: {},"],
+  [CARDS, 'Supreme Verdict can be countered', "  'Supreme Verdict': {\n    complete: true,\n    static: { cantBeCountered: true },", "  'Supreme Verdict': {\n    complete: true,\n    static: {},"],
+  [CARDS, 'Farewell ignores modes', 'const types = FAREWELL_TYPES.filter((t, i) => ctx.modes.includes(i));', 'const types = FAREWELL_TYPES;'],
+  [CARDS, 'Farewell graveyards only yours', 'for (const c of fx.graveyardCards()) fx.exileFromGraveyard(c.id);', 'for (const c of fx.graveyardCards(x => x.owner === ctx.controller)) fx.exileFromGraveyard(c.id);'],
+  [CARDS, 'Omen does not draw', "onScry: (fx, ctx) => fx.draw(ctx.controller, 1),\n      },\n      scry:", "onScry: () => {},\n      },\n      scry:"],
+  [CARDS, 'Get Lost Maps to you', 'const controller = t.controller;\n        fx.destroy(t.id);\n        fx.createToken(controller, MAP);', 'const controller = ctx.controller;\n        fx.destroy(t.id);\n        fx.createToken(controller, MAP);'],
+  [CARDS, 'explore: land gets a counter', "if (top && fx.isCardType(top, 'Land')) { fx.move(top.id, ['library'], 'hand'); return; }", "if (top && fx.isCardType(top, 'Land')) { fx.addCounter(creatureId, '+1/+1', 1); return; }"],
+  [CARDS, 'Map at instant speed', "kind: 'activated', cost: '{1}', tap: true, sacrifice: true, sorcerySpeed: true,", "kind: 'activated', cost: '{1}', tap: true, sacrifice: true,"],
+  [CARDS, 'Elixir leaves graveyard behind', "for (const c of fx.graveyardCards(c => c.owner === ctx.controller)) fx.move(c.id, ['graveyard'], 'libraryTop');", ''],
+  [CARDS, 'Elixir stays on battlefield', 'if (me) fx.tuck(me.id, 0);', ''],
+  [CARDS, 'Glacial Fortress counts any land', "&& h.isType(c, 'Land') && (h.subtypes(c).includes('Plains') || h.subtypes(c).includes('Island'))),", "&& h.isType(c, 'Land')),"],
+  [CARDS, 'Deserted Beach needs three', ".length < 2,\n    },\n  },\n\n  // \"This land enters tapped.", ".length < 3,\n    },\n  },\n\n  // \"This land enters tapped."],
+  [CARDS, 'Colonnade no vigilance', "setPT: [4, 4], keywords: ['flying', 'vigilance'] }", "setPT: [4, 4], keywords: ['flying'] }"],
+  [CARDS, 'Colonnade enters untapped', "  'Celestial Colonnade': {\n    complete: true,\n    static: { etbTapped: () => true },", "  'Celestial Colonnade': {\n    complete: true,\n    static: {},"],
 ];
 
 // Crash safety: originals are backed up to disk before anything is mutated. If a previous

@@ -137,6 +137,13 @@ function sensible(s, actions, rng) {
         return ch.is('Land') ? 0.5 : ch.cmc + 1;
       };
       const best = first.pick !== 'worst';
+      // Permanents someone else controls are worth nothing to "best" picks (Teferi: untap lands).
+      const mine = (id) => { const c = G.find(s, id); return !c || c.controller === p; };
+      if (best && !first.options.every(mine)) {
+        const ranked = first.options.slice().sort((x, y) => (mine(y) ? value(y) : -1) - (mine(x) ? value(x) : -1));
+        const n = Math.max(first.min, Math.min(first.max, first.options.filter(mine).length));
+        return { type: 'chooseCards', player: p, cardIds: ranked.slice(0, n) };
+      }
       const sorted = first.options.slice().sort((x, y) => (best ? value(y) - value(x) : value(x) - value(y)));
       return { type: 'chooseCards', player: p, cardIds: sorted.slice(0, best ? first.max : first.min) };
     }
@@ -145,13 +152,20 @@ function sensible(s, actions, rng) {
 
   // Priority. Lands first — exiled "may play" cards before they expire.
   const lands = actions.filter(a => a.type === 'playLand');
-  if (lands.length) return lands.find(a => P.exile.some(c => c.id === a.cardId)) || lands[0];
+  if (lands.length) {
+    const exiled = lands.find(a => P.exile.some(c => c.id === a.cardId));
+    if (exiled) return exiled;
+    const choice = lands[0];
+    // Shock lands: pay 2 life to have it untapped while life is comfortable.
+    const pay = lands.find(a => a.cardId === choice.cardId && a.payLife);
+    return pay && P.life >= 10 ? pay : choice;
+  }
   const casts = actions.filter(a => a.type === 'cast');
   const myMain = s.active === p && (s.step === 'main1' || s.step === 'main2') && s.stack.length === 0;
   // Big mana abilities (Nykthos: devotion mana) before casting, when they net real mana.
   const bigMana = actions.filter(a => a.type === 'activateMana' && a.choice && G.devotion(s, p, a.choice) >= 3);
   if (bigMana.length && myMain && R.rand(rng) < 0.5) return R.pick(rng, bigMana);
-  const sane = casts.filter(a => goodTargets(s, a.targets, opp, false, spellSpecs(s, a)));
+  const sane = casts.filter(a => goodTargets(s, a.targets, opp, false, spellSpecs(s, a)) && botWants(s, p, a));
   if (sane.length) {
     if (myMain) {
       const cmc = (a) => db.char(cardIn(s, a.cardId).name).cmc;
@@ -166,18 +180,28 @@ function sensible(s, actions, rng) {
   // Activated abilities, with targets that make sense for the ability.
   // Granted abilities already carry their full key; graveyard abilities aren't on the battlefield.
   const abilityOf = (a) => G.lookup(a.ability.includes('#') ? a.ability : `${prefixOf(cardIn(s, a.cardId))}#${a.ability}`);
-  const acts = actions.filter(a => a.type === 'activate' && goodTargets(s, a.targets, opp, !!abilityOf(a).beneficial, abilityOf(a).targets));
+  const acts = actions.filter(a => a.type === 'activate' && goodTargets(s, a.targets, opp, !!abilityOf(a).beneficial, abilityOf(a).targets)
+    && (!abilityOf(a).botWants || abilityOf(a).botWants(s, p, a, G.helpers(s))));
   // Planeswalkers: use a loyalty ability every turn in the main phase.
   const loyalty = acts.filter(a => abilityOf(a).loyalty !== undefined);
   if (loyalty.length && myMain && R.rand(rng) < 0.9) return R.pick(rng, loyalty);
   // Others (animate a land, crack a Clue, grant lifelink …): once per permanent per turn.
   const other = acts.filter(a => abilityOf(a).loyalty === undefined && !(cardIn(s, a.cardId).mods || []).length);
   if (other.length && s.active === p && s.step === 'beginCombat' && R.rand(rng) < 0.6) return R.pick(rng, other);
+  const sorcerySpeed = other.filter(a => abilityOf(a).sorcerySpeed);
+  if (sorcerySpeed.length && myMain && R.rand(rng) < 0.3) return R.pick(rng, sorcerySpeed); // e.g. a Map token
   if (other.length && s.active !== p && s.step === 'end' && R.rand(rng) < 0.3) return R.pick(rng, other);
   return actions.find(a => a.type === 'pass');
 }
 
 const prefixOf = (c) => (c.token ? c.token.impl : c.name);
+
+/** A card's own hint for bots (board wipes only when they hurt the opponent more, Farewell's modes). */
+function botWants(s, p, a) {
+  const impl = require('./cards')[cardIn(s, a.cardId).name];
+  const face = impl && (a.face === 'adventure' ? impl.adventure : impl.spell);
+  return !face || !face.botWants || face.botWants(s, p, a, G.helpers(s));
+}
 
 /** Target specs of the spell a cast action casts (or [] if it has no implementation). */
 function spellSpecs(s, a) {

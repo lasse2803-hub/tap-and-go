@@ -2,7 +2,9 @@
  * Mana costs and payment.
  *
  * parseCost('{2}{R}{G/P}', x) → { generic, colored: { W,U,B,R,G,C }, phyrexian: ['G'], hasX }
- * solvePayment(cost, sources, life, pool) → { tap, fromPool, life, excess } or null
+ * solvePayment(cost, sources, life, pool) → { tap, fromPool, life, excess, pain } or null
+ *   (a source may carry pain: [colors] — making one of those colors for a colored
+ *   requirement deals 1 damage; generic and floating mana use its painless {C} first)
  *
  * A source taps for ALL of its units at once: units = [[colors], [colors], …].
  *   Forest                     [['G']]
@@ -39,7 +41,7 @@ const emptyPool = () => ({ W: 0, U: 0, B: 0, R: 0, G: 0, C: 0 });
  * Prefers mana over life for Phyrexian symbols; pays life only while staying above 2.
  */
 function solvePayment(cost, sources, life = 20, pool = null) {
-  const srcs = sources.map(s => ({ id: s.id, units: s.units || [s.options] }));
+  const srcs = sources.map(s => ({ id: s.id, units: s.units || [s.options], pain: s.pain || null }));
   const poolLeft = { ...emptyPool(), ...(pool || {}) };
   const reqs = [];
   for (const c of POOL_COLORS) for (let i = 0; i < cost.colored[c]; i++) reqs.push({ color: c, phy: false });
@@ -49,7 +51,8 @@ function solvePayment(cost, sources, life = 20, pool = null) {
 
   // Identical sources are interchangeable: try one per signature (kills permutation blow-up).
   const groups = new Map();
-  for (const s of srcs.slice().sort((a, b) => a.units.length - b.units.length || a.units.flat().length - b.units.flat().length)) {
+  // Painless sources first, then the least flexible.
+  for (const s of srcs.slice().sort((a, b) => (!!a.pain - !!b.pain) || a.units.length - b.units.length || a.units.flat().length - b.units.flat().length)) {
     const key = JSON.stringify(s.units.map(u => u.slice().sort()).sort());
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(s);
@@ -58,6 +61,8 @@ function solvePayment(cost, sources, life = 20, pool = null) {
   const byId = new Map(srcs.map(s => [s.id, s]));
   let lifePaid = 0;
   const fromPool = emptyPool();
+  const pain = []; // sources that made a color that hurts (Adarkar Wastes: {W} or {U} deals 1 damage)
+  const hurts = (src, color) => !!src.pain && src.pain.includes(color);
 
   // Least flexible unit of a source that can make `color`.
   const pickUnit = (units, used, color) => {
@@ -81,8 +86,9 @@ function solvePayment(cost, sources, life = 20, pool = null) {
       const u = pickUnit(byId.get(id).units, used, color);
       if (u === -1) continue;
       used[u] = true;
+      const h = hurts(byId.get(id), color); if (h) pain.push(id);
       if (dfs(i + 1)) return true;
-      used[u] = false;
+      used[u] = false; if (h) pain.pop();
     }
     for (const members of groups.values()) {
       const s = members.find(m => !tapped.has(m.id));
@@ -92,8 +98,9 @@ function solvePayment(cost, sources, life = 20, pool = null) {
       if (u === -1) continue;
       used[u] = true;
       tapped.set(s.id, used);
+      const h = hurts(s, color); if (h) pain.push(s.id);
       if (dfs(i + 1)) return true;
-      tapped.delete(s.id);
+      tapped.delete(s.id); if (h) pain.pop();
     }
     if (phy && life - lifePaid - 2 > 2) {
       lifePaid += 2;
@@ -122,7 +129,7 @@ function solvePayment(cost, sources, life = 20, pool = null) {
   }
   // Whatever tapped sources produced beyond the cost floats in the pool.
   for (const [id, used] of tapped) byId.get(id).units.forEach((u, i) => { if (!used[i]) excess[u[0]]++; });
-  return { tap: [...tapped.keys()], fromPool, life: lifePaid, excess };
+  return { tap: [...tapped.keys()], fromPool, life: lifePaid, excess, pain };
 }
 
 module.exports = { parseCost, solvePayment, totalMana, emptyPool, COLORS, POOL_COLORS };

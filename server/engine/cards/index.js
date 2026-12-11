@@ -96,6 +96,32 @@ const BEAST = { name: 'Beast', types: ['Creature'], subtypes: ['Beast'], power: 
 const rhonasEnabled = (s, card, h) => s.battlefield.some(c => c.id !== card.id && c.controller === card.controller
   && h.isType(c, 'Creature') && h.powerOf(c) >= 4);
 
+const SOLDIER = { name: 'Soldier', types: ['Creature'], subtypes: ['Soldier'], power: 1, toughness: 1, colors: ['W'] };
+/** Map token: "{1}, {T}, Sacrifice this token: Target creature you control explores. Activate only as a sorcery." */
+const MAP = { name: 'Map', types: ['Artifact'], subtypes: ['Map'], colors: [], impl: 'token:Map' };
+
+/**
+ * Explore (701.44): reveal the top card of your library. A land goes to your hand; otherwise
+ * (or if nothing is revealed) the creature gets a +1/+1 counter and you may put the card into
+ * your graveyard. Must be the LAST call (it may ask).
+ */
+function explore(fx, ctx, creatureId) {
+  const c = fx.find(creatureId);
+  const p = c ? c.controller : ctx.controller;
+  const top = fx.library(p)[0];
+  if (top && fx.isCardType(top, 'Land')) { fx.move(top.id, ['library'], 'hand'); return; }
+  fx.addCounter(creatureId, '+1/+1', 1);
+  if (top) fx.ask(p, ['keep', 'graveyard'], 'onExplore', `Explore: keep ${top.name} on top, or put it into your graveyard?`, { cardId: top.id });
+}
+const onExplore = (fx, ctx, option) => { if (option === 'graveyard') fx.move(ctx.data.cardId, ['library'], 'graveyard'); };
+
+/** Bots: a board wipe is worth it only if the opponent loses more than we do. */
+const wipeWorthIt = (s, p, doomed) => {
+  const mine = doomed.filter(c => c.controller === p).length;
+  return doomed.length - mine > mine;
+};
+const FAREWELL_TYPES = ['Artifact', 'Creature', 'Enchantment'];
+
 module.exports = {
   // ─── Red Aggro ──────────────────────────────────────────────────────────────
   // Monastery Swiftspear: haste + prowess → engine keywords, no entry needed.
@@ -1089,7 +1115,7 @@ module.exports = {
         },
         onFreeCast: (fx, ctx, option) => {
           const [id, ...rest] = ctx.data.queue;
-          if (option !== 'decline') fx.castFree(id, option.face, option.targets);
+          if (option !== 'decline') fx.castFree(id, option.face, option.targets, option.modes);
           jaceCastNext(fx, ctx, rest);
         },
       },
@@ -1248,6 +1274,206 @@ module.exports = {
     },
   },
 
+  // ─── Azorius Control ────────────────────────────────────────────────────────
+  // The Wandering Emperor, Shark Typhoon, Memory Deluge, Island, Plains: done earlier.
+
+  // "+1: Draw a card. At the beginning of the next end step, untap up to two lands. / −3: Put
+  //  target nonland permanent into its owner's library third from the top. / −8: You get an
+  //  emblem with 'Whenever you draw a card, exile target permanent an opponent controls.'"
+  'Teferi, Hero of Dominaria': {
+    complete: true,
+    abilities: {
+      plus: {
+        kind: 'activated', loyalty: +1,
+        resolve: (fx, ctx) => { fx.draw(ctx.controller, 1); fx.delayed('end', 'Teferi, Hero of Dominaria#untapLands'); },
+      },
+      // The +1's delayed trigger ("up to two lands": any lands, not targeted).
+      untapLands: {
+        kind: 'delayed',
+        resolve: (fx, ctx) => {
+          const tapped = fx.state.battlefield.filter(c => c.tapped && fx.isType(c, 'Land')).map(c => c.id);
+          if (tapped.length) fx.chooseCards(ctx.controller, tapped, { min: 0, max: 2, cont: 'onUntap', pick: 'best', prompt: 'Untap up to two lands' });
+        },
+        onUntap: (fx, ctx, ids) => { for (const id of ids) fx.untap(id); },
+      },
+      tuck: {
+        kind: 'activated', loyalty: -3,
+        targets: [{ perm: (s, c, ctrl, src, h) => !h.isType(c, 'Land') }],
+        resolve: (fx, ctx) => fx.tuck(ctx.targets[0].id, 2),
+      },
+      ultimate: { kind: 'activated', loyalty: -8, resolve: (fx, ctx) => fx.emblem(ctx.controller, 'Teferi, Hero of Dominaria#emblemExile') },
+      // The emblem's ability (detached: Teferi himself doesn't have it).
+      emblemExile: {
+        kind: 'trigger', detached: true, on: 'draw', match: (s, ev, c) => ev.player === c.controller,
+        targets: [{ perm: (s, c, ctrl) => c.controller !== ctrl }],
+        resolve: (fx, ctx) => fx.exile(ctx.targets[0].id),
+      },
+    },
+  },
+
+  // "Each opponent can cast spells only any time they could cast a sorcery. / +1: Until your
+  //  next turn, you may cast sorcery spells as though they had flash. / −3: Return up to one
+  //  target artifact, creature, or enchantment to its owner's hand. Draw a card."
+  'Teferi, Time Raveler': {
+    complete: true,
+    static: { opponentsSorcerySpeed: true },
+    abilities: {
+      plus: { kind: 'activated', loyalty: +1, resolve: (fx) => fx.timedEffect('sorceryFlash') },
+      bounce: {
+        kind: 'activated', loyalty: -3,
+        targets: [{ upTo: true, perm: (s, c, ctrl, src, h) => ['Artifact', 'Creature', 'Enchantment'].some(t => h.isType(c, t)) }],
+        resolve: (fx, ctx) => { if (ctx.targets[0]) fx.bounce(ctx.targets[0].id); fx.draw(ctx.controller, 1); },
+      },
+    },
+  },
+
+  // "+1: Create three 1/1 white Soldier creature tokens. / −3: Destroy all creatures with power
+  //  4 or greater. / −7: You get an emblem with 'Creatures you control get +2/+2 and have flying.'"
+  "Elspeth, Sun's Champion": {
+    complete: true,
+    abilities: {
+      soldiers: { kind: 'activated', loyalty: +1, resolve: (fx, ctx) => { for (let i = 0; i < 3; i++) fx.createToken(ctx.controller, SOLDIER); } },
+      wipe: {
+        kind: 'activated', loyalty: -3,
+        botWants: (s, p, a, h) => wipeWorthIt(s, p, s.battlefield.filter(c => h.isType(c, 'Creature') && h.powerOf(c) >= 4)),
+        resolve: (fx) => { for (const c of fx.creatures().filter(x => fx.powerOf(x) >= 4)) fx.destroy(c.id); },
+      },
+      ultimate: { kind: 'activated', loyalty: -7, resolve: (fx, ctx) => fx.emblem(ctx.controller, 'creaturesPlus2Flying') },
+    },
+  },
+
+  // "Counter target spell. You gain 3 life."
+  Absorb: {
+    complete: true,
+    spell: { targets: ['spell'], resolve: (fx, ctx) => { fx.counter(ctx.targets[0].id); fx.gainLife(ctx.controller, 3); } },
+  },
+
+  // "This spell can't be countered. / Counter target noncreature spell."
+  "Dovin's Veto": {
+    complete: true,
+    static: { cantBeCountered: true },
+    spell: {
+      targets: [{ spell: (s, it, ctrl, src, h) => it.kind === 'spell' && !h.spellTypes(it).includes('Creature') }],
+      resolve: (fx, ctx) => fx.counter(ctx.targets[0].id),
+    },
+  },
+
+  // "This spell can't be countered. / Destroy all creatures."
+  'Supreme Verdict': {
+    complete: true,
+    static: { cantBeCountered: true },
+    spell: {
+      targets: [],
+      botWants: (s, p, a, h) => wipeWorthIt(s, p, s.battlefield.filter(c => h.isType(c, 'Creature'))),
+      resolve: (fx) => { for (const c of fx.creatures()) fx.destroy(c.id); },
+    },
+  },
+
+  // "Choose one or more — • Exile all artifacts. • Exile all creatures. • Exile all
+  //  enchantments. • Exile all graveyards."
+  Farewell: {
+    complete: true,
+    spell: {
+      targets: [],
+      modes: ['Exile all artifacts', 'Exile all creatures', 'Exile all enchantments', 'Exile all graveyards'],
+      // Bots: only modes that take more from the opponent than from us.
+      botWants: (s, p, a, h) => a.modes.every(m => {
+        if (m === 3) return s.players[1 - p].graveyard.length > s.players[p].graveyard.length;
+        return wipeWorthIt(s, p, s.battlefield.filter(c => h.isType(c, FAREWELL_TYPES[m])));
+      }),
+      resolve: (fx, ctx) => {
+        const types = FAREWELL_TYPES.filter((t, i) => ctx.modes.includes(i));
+        const doomed = fx.state.battlefield.filter(c => types.some(t => fx.isType(c, t))).map(c => c.id);
+        for (const id of doomed) fx.exile(id); // all at once: chosen before any leaves
+        if (ctx.modes.includes(3)) for (const c of fx.graveyardCards()) fx.exileFromGraveyard(c.id);
+      },
+    },
+  },
+
+  // "Flash / When this enchantment enters, scry 2, then draw a card. / {2}{U}, Sacrifice this
+  //  enchantment: Scry 2."
+  'Omen of the Sea': {
+    complete: true,
+    abilities: {
+      etb: {
+        kind: 'trigger', on: 'etb', match: (s, ev, c) => ev.cardId === c.id,
+        resolve: (fx, ctx) => fx.scry(ctx.controller, 2, 'onScry'),
+        onScry: (fx, ctx) => fx.draw(ctx.controller, 1),
+      },
+      scry: { kind: 'activated', cost: '{2}{U}', sacrifice: true, resolve: (fx, ctx) => fx.scry(ctx.controller, 2) },
+    },
+  },
+
+  // "Destroy target creature, enchantment, or planeswalker. Its controller creates two Map tokens."
+  'Get Lost': {
+    complete: true,
+    spell: {
+      targets: [{ perm: (s, c, ctrl, src, h) => ['Creature', 'Enchantment', 'Planeswalker'].some(t => h.isType(c, t)) }],
+      resolve: (fx, ctx) => {
+        const t = fx.find(ctx.targets[0].id);
+        const controller = t.controller;
+        fx.destroy(t.id);
+        fx.createToken(controller, MAP);
+        fx.createToken(controller, MAP);
+      },
+    },
+  },
+
+  // "{2}, {T}: You gain 5 life. Shuffle this artifact and your graveyard into their owner's library."
+  'Elixir of Immortality': {
+    complete: true,
+    abilities: {
+      life: {
+        kind: 'activated', cost: '{2}', tap: true,
+        botWants: (s, p) => s.players[p].life <= 12 || s.players[p].library.length <= 5,
+        resolve: (fx, ctx) => {
+          fx.gainLife(ctx.controller, 5);
+          const me = fx.sourcePermanent();
+          if (me) fx.tuck(me.id, 0);
+          for (const c of fx.graveyardCards(c => c.owner === ctx.controller)) fx.move(c.id, ['graveyard'], 'libraryTop');
+          fx.shuffle(ctx.controller);
+        },
+      },
+    },
+  },
+
+  // "({T}: Add {W} or {U}.) / As this land enters, you may pay 2 life. If you don't, it enters tapped."
+  'Hallowed Fountain': { complete: true, static: { etbPayLife: 2 } },
+
+  // "This land enters tapped unless you control a Plains or an Island. / {T}: Add {W} or {U}."
+  'Glacial Fortress': {
+    complete: true,
+    static: {
+      etbTapped: (s, card, controller, h) => !s.battlefield.some(c => c.controller === controller && c.id !== card.id
+        && h.isType(c, 'Land') && (h.subtypes(c).includes('Plains') || h.subtypes(c).includes('Island'))),
+    },
+  },
+
+  // "This land enters tapped unless you control two or more other lands. / {T}: Add {W} or {U}."
+  'Deserted Beach': {
+    complete: true,
+    static: {
+      etbTapped: (s, card, controller, h) => s.battlefield.filter(c => c.controller === controller && c.id !== card.id && h.isType(c, 'Land')).length < 2,
+    },
+  },
+
+  // "This land enters tapped. / {T}: Add {W} or {U}. / {3}{W}{U}: Until end of turn, this land
+  //  becomes a 4/4 white and blue Elemental creature with flying and vigilance. It's still a land."
+  'Celestial Colonnade': {
+    complete: true,
+    static: { etbTapped: () => true },
+    abilities: {
+      animate: {
+        kind: 'activated', cost: '{3}{W}{U}',
+        resolve: (fx, ctx) => fx.addMod(ctx.sourceId, { types: ['Creature'], subtypes: ['Elemental'], colors: ['W', 'U'], setPT: [4, 4], keywords: ['flying', 'vigilance'] }),
+      },
+    },
+  },
+
+  // "{T}: Add {C}. / {T}: Add {W} or {U}. This land deals 1 damage to you."  (The payment
+  //  solver uses its {C} first; making {W}/{U} for a colored symbol deals the damage.)
+  'Adarkar Wastes': { complete: true, static: { painColors: ['W', 'U'] } },
+
   // ─── Tokens with abilities ──────────────────────────────────────────────────
   // Ugin's Spirit: "When that token leaves the battlefield, put the exiled card into your hand."
   'token:UginSpirit': {
@@ -1255,6 +1481,17 @@ module.exports = {
       returnCard: {
         kind: 'trigger', on: 'ltb',
         resolve: (fx, ctx) => { for (const e of (ctx.ev.linked && ctx.ev.linked.exiled) || []) fx.move(e.id, ['exile'], 'hand'); },
+      },
+    },
+  },
+  // Map: "{1}, {T}, Sacrifice this token: Target creature you control explores. Activate only as a sorcery."
+  'token:Map': {
+    abilities: {
+      explore: {
+        kind: 'activated', cost: '{1}', tap: true, sacrifice: true, sorcerySpeed: true, beneficial: true,
+        targets: [{ perm: (s, c, ctrl, src, h) => h.isType(c, 'Creature') && c.controller === ctrl }],
+        resolve: (fx, ctx) => explore(fx, ctx, ctx.targets[0].id),
+        onExplore,
       },
     },
   },
