@@ -19,7 +19,7 @@ const GAME = path.join(ROOT, 'server/engine/game.js');
 const CARDS = path.join(ROOT, 'server/engine/cards/index.js');
 const MANA = path.join(ROOT, 'server/engine/mana.js');
 const CARDDB = path.join(ROOT, 'server/engine/cardDb.js');
-const TESTS = 'node --test test/engine.test.js test/engine.redaggro.test.js test/engine.whiteknight.test.js test/engine.blackdevotion.test.js test/engine.monogreen.test.js test/engine.greenpower.test.js test/engine.bluecontrol.test.js test/engine.azorius.test.js';
+const TESTS = 'node --test test/engine.test.js test/engine.redaggro.test.js test/engine.whiteknight.test.js test/engine.blackdevotion.test.js test/engine.monogreen.test.js test/engine.greenpower.test.js test/engine.bluecontrol.test.js test/engine.azorius.test.js test/engine.boros.test.js';
 
 const MUTATIONS = [
   // ── Core rules (M1) ──
@@ -233,6 +233,47 @@ const MUTATIONS = [
   [CARDS, 'Deserted Beach needs three', ".length < 2,\n    },\n  },\n\n  // \"This land enters tapped.", ".length < 3,\n    },\n  },\n\n  // \"This land enters tapped."],
   [CARDS, 'Colonnade no vigilance', "setPT: [4, 4], keywords: ['flying', 'vigilance'] }", "setPT: [4, 4], keywords: ['flying'] }"],
   [CARDS, 'Colonnade enters untapped', "  'Celestial Colonnade': {\n    complete: true,\n    static: { etbTapped: () => true },", "  'Celestial Colonnade': {\n    complete: true,\n    static: {},"],
+  // Boros Burn
+  [GAME, 'no upkeep event', "        emit(s, { type: 'upkeep', player: a }); // \"at the beginning of your upkeep\" / \"each player's upkeep\"\n", ''],
+  [GAME, 'no player-damage event', "    emit(s, { type: 'playerDamaged', player: ev.target.player, sourceId: source ? source.id : null, sourceController: ev.sourceController, amount: ev.n, combat: ev.combat });\n", ''],
+  [GAME, 'player damage never combat', "sourceController: ev.sourceController, amount: ev.n, combat: ev.combat });\n  } else {", "sourceController: ev.sourceController, amount: ev.n, combat: false });\n  } else {"],
+  [GAME, 'life gain lock ignored', "  if (s.timedEffects.some(e => e.kind === 'opponentsCantGainLife' && e.controller !== p)) return; // Roiling Vortex\n", ''],
+  [GAME, 'life gain lock hits its controller', "e.kind === 'opponentsCantGainLife' && e.controller !== p)", "e.kind === 'opponentsCantGainLife')"],
+  [GAME, '"this turn" effects never end', '        s.timedEffects = s.timedEffects.filter(e => !e.eot); // "this turn" effects end\n', ''],
+  [GAME, 'cast event without mana spent', 'stackId: item.sid, manaSpent });', 'stackId: item.sid });'],
+  [GAME, 'choose one offers every subset', 'return impl.chooseOne ? impl.modes.map((m, i) => [i]) : modeSubsets(impl.modes.length);', 'return modeSubsets(impl.modes.length);'],
+  [GAME, 'choose one accepts two modes', "          if (f.impl.chooseOne && modes.length !== 1) fail('choose exactly one mode');\n", ''],
+  [GAME, 'per-mode targets ignored', 'if (modes && impl.modes && impl.modes.some(m => m && m.targets)) return modes.flatMap(i => impl.modes[i].targets || []);', ''],
+  [GAME, 'copy forgets modes', '  if (data.modes) item.modes = data.modes.slice(); // a copy copies the chosen modes (707.10)\n', ''],
+  [GAME, 'paid cast is free', '      applyPayment(s, p, pay);\n      loseLife(s, p, f.life || 0);\n      const spent', '      loseLife(s, p, f.life || 0);\n      const spent'],
+  [GAME, 'paid cast offers lands', "      if (baseChar(card).is('Land')) return out;\n      if (s.battlefield.some(c => c.controller !== p && staticOf(c).opponentsSorcerySpeed)) return out;\n      for (const face of ['main', ...(baseChar(card).adventure ? ['adventure'] : [])]) {\n        for (const alt", "      if (s.battlefield.some(c => c.controller !== p && staticOf(c).opponentsSorcerySpeed)) return out;\n      for (const face of ['main', ...(baseChar(card).adventure ? ['adventure'] : [])]) {\n        for (const alt"],
+  [GAME, 'paid cast ignores cost', "          if (x < 0 || !payCost(s, p, f.cost, x, undefined, extra)) continue;\n          for (const modes of spellModeSets(f.impl)) {\n            for (const targets of targetCombos(s, p, spellSpec(f.impl, modes), card.id)) {\n              const o", "          for (const modes of spellModeSets(f.impl)) {\n            for (const targets of targetCombos(s, p, spellSpec(f.impl, modes), card.id)) {\n              const o"],
+  [GAME, 'token LKI forgotten', '  if (gone) return { id: ctx.sourceId, ...gone }; // a token that has ceased to exist (last known info)\n', ''],
+  [CARDS, 'Relic Robber gift on any damage', 'match: (s, ev, c) => ev.sourceId === c.id && ev.combat,', 'match: (s, ev, c) => ev.combat,'],
+  [CARDS, 'Relic Robber token to you', 'resolve: (fx, ctx) => fx.createToken(ctx.ev.player, GOBLIN_CONSTRUCT),', 'resolve: (fx, ctx) => fx.createToken(ctx.controller, GOBLIN_CONSTRUCT),'],
+  [CARDS, 'Goblin Construct can block', "  'token:GoblinConstruct': {\n    static: { cantBlock: true },", "  'token:GoblinConstruct': {\n    static: {},"],
+  [CARDS, "Goblin Construct pings in every upkeep", "kind: 'trigger', on: 'upkeep', match: (s, ev, c) => ev.player === c.controller,\n        resolve: (fx, ctx) => fx.damage(ctx.source, { kind: 'player', player: ctx.controller }, 1),", "kind: 'trigger', on: 'upkeep',\n        resolve: (fx, ctx) => fx.damage(ctx.source, { kind: 'player', player: ctx.controller }, 1),"],
+  [CARDS, 'Lightning Helix gains no life', 'fx.damage(ctx.source, ctx.targets[0], 3); fx.gainLife(ctx.controller, 3);', 'fx.damage(ctx.source, ctx.targets[0], 3);'],
+  [CARDS, 'Boros Charm deals 3', 'if (m === 0) fx.damage(ctx.source, ctx.targets[0], 4);', 'if (m === 0) fx.damage(ctx.source, ctx.targets[0], 3);'],
+  [CARDS, 'Boros Charm indestructible for all', 'for (const c of fx.state.battlefield.filter(x => x.controller === ctx.controller)) fx.addMod', 'for (const c of fx.state.battlefield) fx.addMod'],
+  [CARDS, 'Boros Charm first strike', "else fx.pump(ctx.targets[0].id, 0, 0, ['double strike']);", "else fx.pump(ctx.targets[0].id, 0, 0, ['first strike']);"],
+  [CARDS, 'Boros Charm burn hits creatures', "{ text: '4 damage to target player or planeswalker', targets: ['playerOrPlaneswalker'] },", "{ text: '4 damage to target player or planeswalker', targets: ['any'] },"],
+  [CARDS, 'Lava Spike any target', "spell: { targets: ['playerOrPlaneswalker'], resolve: (fx, ctx) => fx.damage(ctx.source, ctx.targets[0], 3) },", "spell: { targets: ['any'], resolve: (fx, ctx) => fx.damage(ctx.source, ctx.targets[0], 3) },"],
+  [CARDS, 'Chandra cast also pings', "if (option !== 'decline' && fx.castPaid(ctx.data.cardId, option)) return;\n          chandraPing(fx, ctx);", "if (option !== 'decline') fx.castPaid(ctx.data.cardId, option);\n          chandraPing(fx, ctx);"],
+  [CARDS, 'Chandra +1 no ping without a castable card', "          if (!opts.length) { chandraPing(fx, ctx); return; }\n", "          if (!opts.length) return;\n"],
+  [CARDS, 'Chandra +1 empty library no ping', "if (!top) { chandraPing(fx, ctx); return; } // nothing to cast", "if (!top) return; // nothing to cast"],
+  [CARDS, 'Chandra ping 1', "fx.damage(ctx.source, { kind: 'player', player: fx.opponentOf(ctx.controller) }, 2);", "fx.damage(ctx.source, { kind: 'player', player: fx.opponentOf(ctx.controller) }, 1);"],
+  [CARDS, 'Chandra mana {R}', "resolve: (fx, ctx) => fx.addMana(ctx.controller, 'R', 2) },", "resolve: (fx, ctx) => fx.addMana(ctx.controller, 'R', 1) },"],
+  [CARDS, 'Chandra −3 hits players', "kind: 'activated', loyalty: -3, targets: ['creature'], resolve: (fx, ctx) => fx.damage(ctx.source, ctx.targets[0], 4) },", "kind: 'activated', loyalty: -3, targets: ['any'], resolve: (fx, ctx) => fx.damage(ctx.source, ctx.targets[0], 4) },"],
+  [CARDS, 'Chandra emblem on any cast', "kind: 'trigger', detached: true, on: 'cast', match: (s, ev, c) => ev.player === c.controller, targets: ['any'],", "kind: 'trigger', detached: true, on: 'cast', targets: ['any'],"],
+  [CARDS, 'Chandra emblem 4', "fx.damage(emblemSource(ctx.controller, 'Chandra emblem'), ctx.targets[0], 5),", "fx.damage(emblemSource(ctx.controller, 'Chandra emblem'), ctx.targets[0], 4),"],
+  [CARDS, 'Vortex upkeep hits its controller only', "        kind: 'trigger', on: 'upkeep',\n        resolve: (fx, ctx) => fx.damage(ctx.source, { kind: 'player', player: ctx.ev.player }, 1),", "        kind: 'trigger', on: 'upkeep',\n        resolve: (fx, ctx) => fx.damage(ctx.source, { kind: 'player', player: ctx.controller }, 1),"],
+  [CARDS, 'Vortex free spell on any cast', "kind: 'trigger', on: 'cast', match: (s, ev) => ev.manaSpent === 0,", "kind: 'trigger', on: 'cast',"],
+  [CARDS, 'Vortex free spell hits the opponent', "resolve: (fx, ctx) => fx.damage(ctx.source, { kind: 'player', player: ctx.ev.player }, 5),", "resolve: (fx, ctx) => fx.damage(ctx.source, { kind: 'player', player: fx.opponentOf(ctx.controller) }, 5),"],
+  [CARDS, 'Vortex lock lasts until your next turn', "resolve: (fx) => fx.timedEffect('opponentsCantGainLife', { eot: true }),", "resolve: (fx) => fx.timedEffect('opponentsCantGainLife'),"],
+  [CARDS, 'Sacred Foundry free', "'Sacred Foundry': { complete: true, static: { etbPayLife: 2 } },", "'Sacred Foundry': { complete: true, static: {} },"],
+  [CARDS, 'Inspiring Vantage two or more', ".length > 2,\n    },\n  },\n\n  // \"{T}: Add {C}. / {T}: Add {R} or {W}.", ".length > 1,\n    },\n  },\n\n  // \"{T}: Add {C}. / {T}: Add {R} or {W}."],
+  [CARDS, 'Battlefield Forge painless', "'Battlefield Forge': { complete: true, static: { painColors: ['R', 'W'] } },", "'Battlefield Forge': { complete: true, static: {} },"],
 ];
 
 // Crash safety: originals are backed up to disk before anything is mutated. If a previous

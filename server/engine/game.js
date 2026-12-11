@@ -261,7 +261,7 @@ function blankState(seed) {
       landsPlayed: 0, mulligans: 0, kept: false, drewFromEmpty: false, lostLifeThisTurn: false, permanentLeftThisTurn: false,
       pool: emptyPool(), emblems: [], cardCount: 0 })),
     battlefield: [], stack: [], combat: null, pending: null,
-    triggerQueue: [], delayed: [], timedTriggers: [], timedEffects: [], suspended: null, resumePriority: null, noPrevention: false, preventCombatDamage: false,
+    triggerQueue: [], delayed: [], timedTriggers: [], timedEffects: [], tokenLki: {}, suspended: null, resumePriority: null, noPrevention: false, preventCombatDamage: false,
     over: false, winner: null, reason: null, firstPlayer: 0, nextId: 1,
     stats: { actions: 0, casts: {}, resolvedWithoutImpl: {}, enteredWithoutImpl: {} },
   };
@@ -363,6 +363,7 @@ function leaveBattlefield(s, id, zone) {
   }
   const returning = card.exiledUntilLeaves || [];
   if (!card.token) { resetCard(card); s.players[card.owner][zone].push(card); } // tokens cease to exist
+  else s.tokenLki[card.id] = { name: card.name, token: card.token, owner: card.owner, controller: card.controller, counters: { ...card.counters }, mods: modsOf(card).slice() }; // its abilities still know what it was
   // "Exile … until this leaves the battlefield" ends now: those cards return (Portable Hole).
   for (const rid of returning) {
     const f = findAnywhere(s, rid);
@@ -383,6 +384,7 @@ function loseLife(s, p, n) {
 }
 function gainLife(s, p, n) {
   if (!(n > 0)) return;
+  if (s.timedEffects.some(e => e.kind === 'opponentsCantGainLife' && e.controller !== p)) return; // Roiling Vortex
   s.players[p].life += n;
   emit(s, { type: 'gainLife', player: p, amount: n });
 }
@@ -402,6 +404,7 @@ function applyDamage(s, source, target, n, opts = {}) {
   }
   if (ev.target.kind === 'player') {
     loseLife(s, ev.target.player, ev.n);
+    emit(s, { type: 'playerDamaged', player: ev.target.player, sourceId: source ? source.id : null, sourceController: ev.sourceController, amount: ev.n, combat: ev.combat });
   } else {
     const t = find(s, ev.target.id);
     if (!t) return { dealt: 0 };
@@ -617,6 +620,8 @@ function sourceRef(s, ctx) {
   if (f) return f.card;
   const onStack = s.stack.find(i => i.card && i.card.id === ctx.sourceId);
   if (onStack) return onStack.card;
+  const gone = s.tokenLki[ctx.sourceId];
+  if (gone) return { id: ctx.sourceId, ...gone }; // a token that has ceased to exist (last known info)
   return { id: ctx.sourceId, name: ctx.sourceName, controller: ctx.controller, owner: ctx.controller, counters: {}, mods: [] }; // last known info
 }
 
@@ -749,8 +754,8 @@ function makeFx(s, key, ctx) {
     },
     transform: (id) => { const c = find(s, id); if (c && db.char(c.name).back) c.transformed = !c.transformed; },
     emblem: (p, name) => { s.players[p].emblems.push(name); refreshDerived(s); },
-    /** "Until your next turn …" effects that aren't triggers (Teferi, Time Raveler +1). */
-    timedEffect: (kind) => s.timedEffects.push({ kind, controller: ctx.controller, createdTurn: s.turn }),
+    /** "Until your next turn …" effects that aren't triggers (Teferi, Time Raveler +1); { eot: true } = "this turn". */
+    timedEffect: (kind, opts = {}) => s.timedEffects.push({ kind, controller: ctx.controller, createdTurn: s.turn, ...(opts.eot ? { eot: true } : {}) }),
     /** Put a permanent into its owner's library `fromTop` cards down (0 = top); tokens cease to exist. */
     tuck: (id, fromTop) => {
       const c = find(s, id);
@@ -799,7 +804,7 @@ function makeFx(s, key, ctx) {
     /** Copy a spell (snapshot from the cast) onto the stack; its controller may choose new targets. */
     copySpell: (snap) => {
       const f = faceInfo({ name: snap.name }, snap.face, null);
-      const spec = (f.impl && f.impl.targets) || [];
+      const spec = spellSpec(f.impl, snap.modes);
       const data = { ...snap, copyId: `cp${s.nextId++}` };
       if (!spec.length) { putCopy(s, ctx.controller, data, []); return; }
       const keep = snap.targets.map(t => (t ? { ...t } : null));
@@ -833,13 +838,60 @@ function makeFx(s, key, ctx) {
       if (s.battlefield.some(c => c.controller !== ctx.controller && staticOf(c).opponentsSorcerySpeed)) return out;
       for (const face of ['main', ...(baseChar(card).adventure ? ['adventure'] : [])]) {
         const f = faceInfo(card, face, null);
-        const modeSets = f.impl && f.impl.modes ? modeSubsets(f.impl.modes.length) : [undefined];
-        for (const targets of targetCombos(s, ctx.controller, f.impl && f.impl.targets, card.id)) {
-          for (const modes of modeSets) out.push(modes ? { face, targets, modes } : { face, targets });
+        for (const modes of spellModeSets(f.impl)) {
+          for (const targets of targetCombos(s, ctx.controller, spellSpec(f.impl, modes), card.id)) {
+            out.push(modes ? { face, targets, modes } : { face, targets });
+          }
         }
       }
       return out;
     },
+    /**
+     * Ways to cast `card` right now during a resolution, paying its costs (timing permissions
+     * ignored, Chandra +1): [{ face, alt?, targets, x, modes? }].
+     */
+    paidCastOptions: (cardId) => {
+      const f0 = findAnywhere(s, cardId);
+      if (!f0) return [];
+      const p = ctx.controller, card = f0.card, out = [];
+      if (baseChar(card).is('Land')) return out;
+      if (s.battlefield.some(c => c.controller !== p && staticOf(c).opponentsSorcerySpeed)) return out;
+      for (const face of ['main', ...(baseChar(card).adventure ? ['adventure'] : [])]) {
+        for (const alt of face === 'main' ? [null, ...altsFor(s, p, card, f0.zone)] : [null]) {
+          const f = faceInfo(card, face, alt);
+          if (!f || s.players[p].life < (f.life || 0)) continue;
+          const extra = costDelta(s, p, f);
+          const x = parseCost(f.cost, 0).hasX ? maxX(s, p, f.cost, extra) : 0;
+          if (x < 0 || !payCost(s, p, f.cost, x, undefined, extra)) continue;
+          for (const modes of spellModeSets(f.impl)) {
+            for (const targets of targetCombos(s, p, spellSpec(f.impl, modes), card.id)) {
+              const o = { face, targets, x };
+              if (alt) o.alt = alt;
+              if (modes) o.modes = modes;
+              out.push(o);
+            }
+          }
+        }
+      }
+      return out;
+    },
+    /** Cast a card during resolution, paying for it (an option from paidCastOptions). */
+    castPaid: (cardId, o) => {
+      const f0 = findAnywhere(s, cardId);
+      if (!f0) return false;
+      const p = ctx.controller, f = faceInfo(f0.card, o.face, o.alt || null);
+      const extra = costDelta(s, p, f);
+      const pay = payCost(s, p, f.cost, o.x || 0, undefined, extra);
+      if (!pay) return false;
+      applyPayment(s, p, pay);
+      loseLife(s, p, f.life || 0);
+      const spent = parseCost(f.cost, o.x || 0);
+      spent.generic = Math.max(0, spent.generic + extra);
+      putSpellOnStack(s, p, f0.card, { face: o.face, alt: o.alt || null, targets: o.targets, x: o.x || 0, phyrexianLife: pay.life / 2, manaSpent: totalMana(spent) - pay.life / 2, modes: o.modes });
+      return true;
+    },
+    /** Add mana to p's pool (e.g. "+1: Add {R}{R}"); it empties at the end of the step. */
+    addMana: (p, color, n) => { s.players[p].pool[color] += n; },
     /** Cast a card (from wherever it is) without paying its mana cost, during resolution. */
     castFree: (cardId, face, targets, modes) => {
       const f0 = findAnywhere(s, cardId);
@@ -1039,13 +1091,27 @@ function castOptions(s, p, src) {
       const x = parseCost(f.cost, 0).hasX ? maxX(s, p, f.cost, extra) : 0;
       if (x < 0 || !payCost(s, p, f.cost, x, undefined, extra)) continue;
       const cas = face === 'main' ? [null, ...casualtyOptions(s, p, card)] : [null];
-      const modeSets = f.impl && f.impl.modes ? modeSubsets(f.impl.modes.length) : [undefined];
-      for (const targets of targetCombos(s, p, f.impl && f.impl.targets, card.id)) {
-        for (const casualty of cas) for (const modes of modeSets) out.push({ face, alt, targets, x, casualty, modes });
+      for (const modes of spellModeSets(f.impl)) {
+        for (const targets of targetCombos(s, p, spellSpec(f.impl, modes), card.id)) {
+          for (const casualty of cas) out.push({ face, alt, targets, x, casualty, modes });
+        }
       }
     }
   }
   return out;
+}
+
+/** Mode sets a spell offers: "choose one" → each single mode; otherwise every non-empty subset. */
+function spellModeSets(impl) {
+  if (!impl || !impl.modes) return [undefined];
+  return impl.chooseOne ? impl.modes.map((m, i) => [i]) : modeSubsets(impl.modes.length);
+}
+
+/** Target spec of a spell with the chosen modes: per-mode targets in mode order (Boros Charm). */
+function spellSpec(impl, modes) {
+  if (!impl) return [];
+  if (modes && impl.modes && impl.modes.some(m => m && m.targets)) return modes.flatMap(i => impl.modes[i].targets || []);
+  return impl.targets || [];
 }
 
 /** "Choose one or more": every non-empty set of mode indexes (ascending). */
@@ -1314,6 +1380,9 @@ function runStep(s) {
         for (const P of s.players) { P.lostLifeThisTurn = false; P.permanentLeftThisTurn = false; }
         s.step = 'upkeep';
         continue;
+      case 'upkeep':
+        emit(s, { type: 'upkeep', player: a }); // "at the beginning of your upkeep" / "each player's upkeep"
+        return givePriority(s, a);
       case 'draw':
         if (s.turn > 1) drawCards(s, a, 1); // the starting player skips their first draw
         return givePriority(s, a);
@@ -1353,6 +1422,7 @@ function runStep(s) {
         }
         s.noPrevention = false;
         s.preventCombatDamage = false;
+        s.timedEffects = s.timedEffects.filter(e => !e.eot); // "this turn" effects end
         s.combat = null;
         emptyPools(s);
         s.handAtTurnEnd = s.players[a].hand.length; // checked by the invariants (cleanup discard happened)
@@ -1361,7 +1431,7 @@ function runStep(s) {
         s.step = 'untap';
         continue;
       }
-      default: // upkeep, main1, main2, end
+      default: // main1, main2
         return givePriority(s, a);
     }
   }
@@ -1424,7 +1494,7 @@ function putSpellOnStack(s, p, card, { face = 'main', alt = null, targets = [], 
   if (modes) item.modes = modes.slice();
   s.stats.casts[card.name] = (s.stats.casts[card.name] || 0) + 1;
   const f = faceInfo(card, face, alt);
-  emit(s, { type: 'cast', player: p, cardId: card.id, noncreature: !f.types.includes('Creature'), mv: spellMv(card, face, x), stackId: item.sid });
+  emit(s, { type: 'cast', player: p, cardId: card.id, noncreature: !f.types.includes('Creature'), mv: spellMv(card, face, x), stackId: item.sid, manaSpent });
   emitTargeted(s, item);
   return item;
 }
@@ -1432,7 +1502,9 @@ function putSpellOnStack(s, p, card, { face = 'main', alt = null, targets = [], 
 /** A copy of a spell on the stack (not cast). */
 function putCopy(s, p, data, targets) {
   const card = { id: data.copyId, name: data.name, owner: p, controller: p, copy: true, tapped: false, sick: false, damage: 0, deathtouched: false, counters: {}, mods: [] };
-  emitTargeted(s, pushStack(s, { kind: 'spell', card, controller: p, face: data.face, alt: null, targets: lockTargets(s, targets), x: data.x || 0, copy: true, manaSpent: 0 }));
+  const item = pushStack(s, { kind: 'spell', card, controller: p, face: data.face, alt: null, targets: lockTargets(s, targets), x: data.x || 0, copy: true, manaSpent: 0 });
+  if (data.modes) item.modes = data.modes.slice(); // a copy copies the chosen modes (707.10)
+  emitTargeted(s, item);
 }
 
 /** Resolve the top item. Returns false if resolution paused for a decision. */
@@ -1468,7 +1540,7 @@ function resolveTop(s) {
   }
   let fizzled = false;
   if (f.impl) {
-    fizzled = allTargetsIllegal(s, item.controller, f.impl.targets || [], item.targets, card.id);
+    fizzled = allTargetsIllegal(s, item.controller, spellSpec(f.impl, item.modes), item.targets, card.id);
     if (!fizzled) {
       const key = `${card.name}#${item.face === 'adventure' ? 'adventure' : 'spell'}`;
       const ctx = { controller: item.controller, sourceId: card.id, sourceOid: null, sourceName: card.name, targets: item.targets, ev: null, x: item.x || 0, manaSpent: item.manaSpent || 0, modes: item.modes || null, source: card };
@@ -1755,13 +1827,14 @@ function applyAction(s, action) {
         if (!Number.isInteger(x) || x < 0) fail('invalid X');
         if (x > 0 && !parseCost(f.cost, 0).hasX) fail('X given for a spell without X');
         const targets = action.targets || [];
-        validateTargets(s, p, (f.impl && f.impl.targets) || [], targets, f.name, card.id);
         let modes;
         if (f.impl && f.impl.modes) {
           modes = action.modes;
           const valid = Array.isArray(modes) && modes.length > 0 && modes.every((m, i) => Number.isInteger(m) && m >= 0 && m < f.impl.modes.length && (i === 0 || m > modes[i - 1]));
           if (!valid) fail('choose one or more modes (ascending, no repeats)');
+          if (f.impl.chooseOne && modes.length !== 1) fail('choose exactly one mode');
         } else if (action.modes !== undefined) fail('this spell has no modes');
+        validateTargets(s, p, spellSpec(f.impl, modes), targets, f.name, card.id);
         const casualty = action.casualty || null; // additional cost: sacrifice a creature with power N+
         if (casualty && (face !== 'main' || !casualtyOptions(s, p, card).includes(casualty))) fail('invalid casualty');
         const delta = costDelta(s, p, f);
@@ -1775,7 +1848,7 @@ function applyAction(s, action) {
         const item = putSpellOnStack(s, p, card, { face, alt, targets, x, phyrexianLife: pay.life / 2, manaSpent: totalMana(spent) - pay.life / 2, modes });
         if (casualty) {
           s.triggerQueue.push({ key: '#casualty', sourceId: card.id, sourceOid: null, sourceName: card.name, controller: p,
-            ev: { type: 'casualty', spell: { name: card.name, face, targets: item.targets.map(t => (t ? { ...t } : null)), x } } });
+            ev: { type: 'casualty', spell: { name: card.name, face, targets: item.targets.map(t => (t ? { ...t } : null)), x, modes: modes || null } } });
         }
         s.passes = 0;
         givePriority(s, p);
@@ -1854,7 +1927,7 @@ function applyAction(s, action) {
 module.exports = {
   createGame, legalActions, applyAction,
   // exposed for tests, invariants and the bot
-  STEPS, IMPLEMENTED_KEYWORDS, unimplementedText, powerOf, toughOf, hasKw, isType, find, baseChar, staticOf, helpers,
+  STEPS, IMPLEMENTED_KEYWORDS, unimplementedText, spellSpec, powerOf, toughOf, hasKw, isType, find, baseChar, staticOf, helpers,
   isIndestructible, colorsOf, manaUnits,
   lookup, devotion, eligibleAttackers, eligibleBlockers, canBlock, manaSources, checkSBA, blankState, newCard,
   enterBattlefield, runStep, givePriority, MAX_HAND,

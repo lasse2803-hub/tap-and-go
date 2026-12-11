@@ -122,6 +122,15 @@ const wipeWorthIt = (s, p, doomed) => {
 };
 const FAREWELL_TYPES = ['Artifact', 'Creature', 'Enchantment'];
 
+/** Relic Robber's gift: "This token can't block" and "At the beginning of your upkeep, this token deals 1 damage to you." */
+const GOBLIN_CONSTRUCT = { name: 'Goblin Construct', types: ['Artifact', 'Creature'], subtypes: ['Goblin', 'Construct'], power: 0, toughness: 1, colors: [], impl: 'token:GoblinConstruct' };
+/** An emblem as a damage source (no keywords; controlled by its owner). */
+const emblemSource = (p, name) => ({ id: null, name, owner: p, controller: p, token: { types: [], colors: [] }, counters: {}, mods: [] });
+const CREATURE = { perm: (s, c, ctrl, src, h) => h.isType(c, 'Creature') };
+
+/** Chandra +1: Chandra deals 2 damage to each opponent. */
+const chandraPing = (fx, ctx) => fx.damage(ctx.source, { kind: 'player', player: fx.opponentOf(ctx.controller) }, 2);
+
 module.exports = {
   // ─── Red Aggro ──────────────────────────────────────────────────────────────
   // Monastery Swiftspear: haste + prowess → engine keywords, no entry needed.
@@ -1474,6 +1483,136 @@ module.exports = {
   //  solver uses its {C} first; making {W}/{U} for a colored symbol deals the damage.)
   'Adarkar Wastes': { complete: true, static: { painColors: ['W', 'U'] } },
 
+  // ─── Boros Burn ─────────────────────────────────────────────────────────────
+  // Bonecrusher Giant, Skewer the Critics, Play with Fire, Light Up the Stage, Den of the
+  // Bugbear: see Red Aggro. Mountain / Plains: basic lands.
+
+  // "Haste / Whenever this creature deals combat damage to a player, that player creates a 0/1
+  //  colorless Goblin Construct artifact creature token with 'This token can't block' and 'At
+  //  the beginning of your upkeep, this token deals 1 damage to you.'"
+  'Relic Robber': {
+    complete: true,
+    abilities: {
+      gift: {
+        kind: 'trigger', on: 'playerDamaged', match: (s, ev, c) => ev.sourceId === c.id && ev.combat,
+        resolve: (fx, ctx) => fx.createToken(ctx.ev.player, GOBLIN_CONSTRUCT),
+      },
+    },
+  },
+
+  // "Lightning Helix deals 3 damage to any target and you gain 3 life."
+  'Lightning Helix': {
+    complete: true,
+    spell: {
+      targets: ['any'],
+      resolve: (fx, ctx) => { fx.damage(ctx.source, ctx.targets[0], 3); fx.gainLife(ctx.controller, 3); },
+    },
+  },
+
+  // "Choose one — • Boros Charm deals 4 damage to target player or planeswalker. • Permanents
+  //  you control gain indestructible until end of turn. • Target creature gains double strike
+  //  until end of turn."
+  'Boros Charm': {
+    complete: true,
+    spell: {
+      chooseOne: true,
+      modes: [
+        { text: '4 damage to target player or planeswalker', targets: ['playerOrPlaneswalker'] },
+        { text: 'Permanents you control gain indestructible until end of turn', targets: [] },
+        { text: 'Target creature gains double strike until end of turn', targets: [{ beneficial: true, ...CREATURE }] },
+      ],
+      // Bots: burn any time; indestructible in response to something; double strike on an attacker.
+      botWants: (s, p, a) => {
+        const m = a.modes[0];
+        if (m === 1) return s.stack.length > 0;
+        if (m === 2) return !!(s.combat && s.active === p && s.combat.attackers.some(at => at.id === a.targets[0].id));
+        return true;
+      },
+      resolve: (fx, ctx) => {
+        const m = ctx.modes[0];
+        if (m === 0) fx.damage(ctx.source, ctx.targets[0], 4);
+        else if (m === 1) { for (const c of fx.state.battlefield.filter(x => x.controller === ctx.controller)) fx.addMod(c.id, { keywords: ['indestructible'] }); }
+        else fx.pump(ctx.targets[0].id, 0, 0, ['double strike']);
+      },
+    },
+  },
+
+  // "Lava Spike deals 3 damage to target player or planeswalker."
+  'Lava Spike': {
+    complete: true,
+    spell: { targets: ['playerOrPlaneswalker'], resolve: (fx, ctx) => fx.damage(ctx.source, ctx.targets[0], 3) },
+  },
+
+  // "+1: Exile the top card of your library. You may cast that card. If you don't, Chandra deals
+  //  2 damage to each opponent. / +1: Add {R}{R}. / −3: Chandra deals 4 damage to target
+  //  creature. / −7: You get an emblem with 'Whenever you cast a spell, this emblem deals 5
+  //  damage to any target.'"
+  // The card is cast while the ability resolves, paying its costs; timing is ignored (ruling).
+  'Chandra, Torch of Defiance': {
+    complete: true,
+    abilities: {
+      exile: {
+        kind: 'activated', loyalty: +1,
+        resolve: (fx, ctx) => {
+          const top = fx.library(ctx.controller)[0];
+          if (!top) { chandraPing(fx, ctx); return; } // nothing to cast → "if you don't"
+          fx.move(top.id, ['library'], 'exile');
+          const opts = fx.paidCastOptions(top.id);
+          if (!opts.length) { chandraPing(fx, ctx); return; }
+          fx.ask(ctx.controller, [...opts, 'decline'], 'onCast', `Cast ${top.name}?`, { cardId: top.id });
+        },
+        onCast: (fx, ctx, option) => {
+          if (option !== 'decline' && fx.castPaid(ctx.data.cardId, option)) return;
+          chandraPing(fx, ctx);
+        },
+      },
+      mana: { kind: 'activated', loyalty: +1, resolve: (fx, ctx) => fx.addMana(ctx.controller, 'R', 2) },
+      bolt: { kind: 'activated', loyalty: -3, targets: ['creature'], resolve: (fx, ctx) => fx.damage(ctx.source, ctx.targets[0], 4) },
+      ultimate: { kind: 'activated', loyalty: -7, resolve: (fx, ctx) => fx.emblem(ctx.controller, 'Chandra, Torch of Defiance#emblemDamage') },
+      // The emblem's ability (detached: Chandra herself doesn't have it).
+      emblemDamage: {
+        kind: 'trigger', detached: true, on: 'cast', match: (s, ev, c) => ev.player === c.controller, targets: ['any'],
+        resolve: (fx, ctx) => fx.damage(emblemSource(ctx.controller, 'Chandra emblem'), ctx.targets[0], 5),
+      },
+    },
+  },
+
+  // "At the beginning of each player's upkeep, this enchantment deals 1 damage to them. /
+  //  Whenever a player casts a spell, if no mana was spent to cast that spell, this enchantment
+  //  deals 5 damage to that player. / {R}: Your opponents can't gain life this turn."
+  'Roiling Vortex': {
+    complete: true,
+    abilities: {
+      upkeep: {
+        kind: 'trigger', on: 'upkeep',
+        resolve: (fx, ctx) => fx.damage(ctx.source, { kind: 'player', player: ctx.ev.player }, 1),
+      },
+      freeSpell: {
+        kind: 'trigger', on: 'cast', match: (s, ev) => ev.manaSpent === 0,
+        resolve: (fx, ctx) => fx.damage(ctx.source, { kind: 'player', player: ctx.ev.player }, 5),
+      },
+      noLifeGain: {
+        kind: 'activated', cost: '{R}',
+        botWants: (s, p) => !s.timedEffects.some(e => e.kind === 'opponentsCantGainLife' && e.controller === p),
+        resolve: (fx) => fx.timedEffect('opponentsCantGainLife', { eot: true }),
+      },
+    },
+  },
+
+  // "({T}: Add {R} or {W}.) As this land enters, you may pay 2 life. If you don't, it enters tapped."
+  'Sacred Foundry': { complete: true, static: { etbPayLife: 2 } },
+
+  // "This land enters tapped unless you control two or fewer other lands. / {T}: Add {R} or {W}."
+  'Inspiring Vantage': {
+    complete: true,
+    static: {
+      etbTapped: (s, card, controller, h) => s.battlefield.filter(c => c.controller === controller && c.id !== card.id && h.isType(c, 'Land')).length > 2,
+    },
+  },
+
+  // "{T}: Add {C}. / {T}: Add {R} or {W}. This land deals 1 damage to you."
+  'Battlefield Forge': { complete: true, static: { painColors: ['R', 'W'] } },
+
   // ─── Tokens with abilities ──────────────────────────────────────────────────
   // Ugin's Spirit: "When that token leaves the battlefield, put the exiled card into your hand."
   'token:UginSpirit': {
@@ -1481,6 +1620,17 @@ module.exports = {
       returnCard: {
         kind: 'trigger', on: 'ltb',
         resolve: (fx, ctx) => { for (const e of (ctx.ev.linked && ctx.ev.linked.exiled) || []) fx.move(e.id, ['exile'], 'hand'); },
+      },
+    },
+  },
+  // Goblin Construct (Relic Robber): "This token can't block" and "At the beginning of your
+  // upkeep, this token deals 1 damage to you."
+  'token:GoblinConstruct': {
+    static: { cantBlock: true },
+    abilities: {
+      upkeep: {
+        kind: 'trigger', on: 'upkeep', match: (s, ev, c) => ev.player === c.controller,
+        resolve: (fx, ctx) => fx.damage(ctx.source, { kind: 'player', player: ctx.controller }, 1),
       },
     },
   },

@@ -207,7 +207,7 @@ function botWants(s, p, a) {
 function spellSpecs(s, a) {
   const impl = require('./cards')[cardIn(s, a.cardId).name];
   const face = impl && (a.face === 'adventure' ? impl.adventure : impl.spell);
-  return (face && face.targets) || [];
+  return G.spellSpec(face, a.modes);
 }
 
 /**

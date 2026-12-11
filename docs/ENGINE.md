@@ -109,7 +109,8 @@ the entry shape.
 | Green Power | ✅ 13/13 cards — `test/engine.greenpower.test.js` |
 | Blue Control | ✅ 12/12 cards — `test/engine.bluecontrol.test.js` |
 | Azorius Control | ✅ 20/20 cards — `test/engine.azorius.test.js` |
-| other 6 preset decks | backlog (see `npm run sim`) |
+| Boros Burn | ✅ 16/16 cards — `test/engine.boros.test.js` |
+| other 5 preset decks | backlog (see `npm run sim`) |
 
 Engine machinery added for Red Aggro (reused by every later deck):
 triggered abilities on the stack (APNAP order, targets chosen when put on the stack,
@@ -215,6 +216,23 @@ Added for Azorius Control:
   check lands, slow lands, a creature land with flying and vigilance, and **pain lands** in
   the payment solver: it uses their {C} for generic mana and prefers painless sources;
   making {W}/{U} for a colored symbol deals 1 damage to you.
+
+Added for Boros Burn:
+- **Upkeep triggers** (`upkeep` event: "at the beginning of your upkeep" and "each player's
+  upkeep") and **"deals combat damage to a player" triggers** (`playerDamaged` event, with
+  `combat`). Relic Robber gives the damaged player a Goblin Construct that can't block.
+- **"Choose one" spells with per-mode targets** (Boros Charm): `chooseOne: true` and
+  `modes: [{ targets }]`; the cast's targets are the chosen mode's. A copy of a modal
+  spell keeps the chosen modes (707.10).
+- **Casting a card while an ability resolves, paying for it** (Chandra +1:
+  `fx.paidCastOptions` / `fx.castPaid`) — timing is ignored, alternative costs allowed,
+  lands can't be cast.
+- **Loyalty abilities that add mana** (on the stack — a loyalty ability is not a mana
+  ability; `fx.addMana`), emblems that deal damage, `cast` events carry `manaSpent`
+  (Roiling Vortex: "if no mana was spent"), and "your opponents can't gain life this turn"
+  (a timed effect with `eot`, ended at cleanup).
+- **Last known information for tokens**: a token's ability still resolves after the token
+  has ceased to exist, using what the token was.
 
 ### Known simplifications
 
