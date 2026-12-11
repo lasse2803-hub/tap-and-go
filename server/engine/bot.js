@@ -180,7 +180,8 @@ function sensible(s, actions, rng) {
   // Activated abilities, with targets that make sense for the ability.
   // Granted abilities already carry their full key; graveyard abilities aren't on the battlefield.
   const abilityOf = (a) => G.lookup(a.ability.includes('#') ? a.ability : `${prefixOf(cardIn(s, a.cardId))}#${a.ability}`);
-  const acts = actions.filter(a => a.type === 'activate' && goodTargets(s, a.targets, opp, !!abilityOf(a).beneficial, abilityOf(a).targets)
+  const specOf = (a) => (a.mode === undefined ? abilityOf(a).targets : abilityOf(a).modes[a.mode].targets); // "choose one" abilities
+  const acts = actions.filter(a => a.type === 'activate' && goodTargets(s, a.targets, opp, !!abilityOf(a).beneficial, specOf(a))
     && (!abilityOf(a).botWants || abilityOf(a).botWants(s, p, a, G.helpers(s))));
   // Planeswalkers: use a loyalty ability every turn in the main phase.
   const loyalty = acts.filter(a => abilityOf(a).loyalty !== undefined);
@@ -198,16 +199,19 @@ const prefixOf = (c) => (c.token ? c.token.impl : c.name);
 
 /** A card's own hint for bots (board wipes only when they hurt the opponent more, Farewell's modes). */
 function botWants(s, p, a) {
-  const impl = require('./cards')[cardIn(s, a.cardId).name];
-  const face = impl && (a.face === 'adventure' ? impl.adventure : impl.spell);
+  const face = castImpl(s, a);
   return !face || !face.botWants || face.botWants(s, p, a, G.helpers(s));
+}
+
+/** The implementation a cast action casts: its face, or the overloaded version. */
+function castImpl(s, a) {
+  const f = G.faceInfo(cardIn(s, a.cardId), a.face || 'main', a.alt || null);
+  return f ? f.impl : null;
 }
 
 /** Target specs of the spell a cast action casts (or [] if it has no implementation). */
 function spellSpecs(s, a) {
-  const impl = require('./cards')[cardIn(s, a.cardId).name];
-  const face = impl && (a.face === 'adventure' ? impl.adventure : impl.spell);
-  return G.spellSpec(face, a.modes);
+  return G.spellSpec(castImpl(s, a), a.modes);
 }
 
 /**

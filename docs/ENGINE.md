@@ -110,7 +110,8 @@ the entry shape.
 | Blue Control | ✅ 12/12 cards — `test/engine.bluecontrol.test.js` |
 | Azorius Control | ✅ 20/20 cards — `test/engine.azorius.test.js` |
 | Boros Burn | ✅ 16/16 cards — `test/engine.boros.test.js` |
-| other 5 preset decks | backlog (see `npm run sim`) |
+| Simic Control (Pokemon) | ✅ 17/17 cards — `test/engine.simic.test.js` |
+| other 4 preset decks | backlog (see `npm run sim`) |
 
 Engine machinery added for Red Aggro (reused by every later deck):
 triggered abilities on the stack (APNAP order, targets chosen when put on the stack,
@@ -233,6 +234,22 @@ Added for Boros Burn:
   (a timed effect with `eot`, ended at cleanup).
 - **Last known information for tokens**: a token's ability still resolves after the token
   has ceased to exist, using what the token was.
+
+Added for Simic Control:
+- **"Sacrifice another <kind>" costs** (`sacrificeOther`; the action names the permanent in
+  `sacrifice`) and **"choose one" activated abilities** (`modes`; the action carries `mode`)
+  — Koma, Cosmos Serpent.
+- **"Its activated abilities can't be activated this turn"** (a `cantActivate` modifier until
+  end of turn): stops activated, loyalty and mana abilities, also if the permanent untaps.
+- **`blocks` events** ("whenever this creature attacks or blocks" — Elder Gargaroth).
+- **"Until your next turn, prevent all damage that would be dealt to and dealt by" a
+  permanent** (Kiora +1): bound to that object (400.7), beaten by "can't be prevented".
+- **An additional land drop this turn** (Kiora −1). Lands played and extra land drops reset
+  for both players at the start of every turn.
+- **Overload** (Cyclonic Rift): an alternative cost that casts the card's `overload` version
+  of the spell (no targets, "each" instead of "target").
+- **Putting a land onto the battlefield from an effect** (Growth Spiral) still asks a shock
+  land's "pay 2 life or it enters tapped"; it isn't a land play.
 
 ### Known simplifications
 

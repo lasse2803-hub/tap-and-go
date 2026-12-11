@@ -85,6 +85,8 @@ function helpers(s) {
     isIndestructible: (c) => isIndestructible(s, c),
     isBasicLand: (c) => baseChar(c).is('Land') && baseChar(c).supertypes.includes('Basic'),
     isPermanentCard: (c) => baseChar(c).isPermanent,
+    /** Shock lands: life it asks for as it enters (0 if none). */
+    etbPayLife: (c) => staticOf(c).etbPayLife || 0,
     card: (id) => find(s, id) || (findAnywhere(s, id) || {}).card || null,
     /** Card types of a spell on the stack (its cast face). */
     spellTypes: (it) => (it.kind === 'spell' ? faceInfo(it.card, it.face, it.alt).types.slice() : []),
@@ -207,13 +209,15 @@ const ENGINE_CONTINUATIONS = {
 /** Double-faced cards: abilities marked face: 'back' work only while transformed, others only before. */
 const abilityActive = (c, a) => (a.face === 'back') === !!(c && c.transformed);
 
+/** Spell faces of an implementation: the spell, its adventure, its overloaded version. */
+const SPELL_PARTS = ['spell', 'adventure', 'overload'];
 function lookup(key) {
   const i = key.lastIndexOf('#');
   const name = key.slice(0, i), part = key.slice(i + 1);
   if (!name) return BUILTIN[part];
   const impl = IMPLS[name];
   if (!impl) throw new Error(`No implementation for ${key}`);
-  const out = (part === 'spell' || part === 'adventure') ? impl[part] : (impl.abilities && impl.abilities[part]);
+  const out = SPELL_PARTS.includes(part) ? impl[part] : (impl.abilities && impl.abilities[part]);
   if (!out) throw new Error(`No ability ${key}`);
   return out;
 }
@@ -258,7 +262,7 @@ function blankState(seed) {
     seed, rng: R.seedState(seed),
     turn: 0, active: 0, step: 'mulligan', priority: null, passes: 0,
     players: [0, 1].map(i => ({ name: `P${i}`, deck: null, life: 20, poison: 0, library: [], hand: [], graveyard: [], exile: [],
-      landsPlayed: 0, mulligans: 0, kept: false, drewFromEmpty: false, lostLifeThisTurn: false, permanentLeftThisTurn: false,
+      landsPlayed: 0, extraLands: 0, mulligans: 0, kept: false, drewFromEmpty: false, lostLifeThisTurn: false, permanentLeftThisTurn: false,
       pool: emptyPool(), emblems: [], cardCount: 0 })),
     battlefield: [], stack: [], combat: null, pending: null,
     triggerQueue: [], delayed: [], timedTriggers: [], timedEffects: [], tokenLki: {}, suspended: null, resumePriority: null, noPrevention: false, preventCombatDamage: false,
@@ -389,6 +393,14 @@ function gainLife(s, p, n) {
   emit(s, { type: 'gainLife', player: p, amount: n });
 }
 
+/** Is damage from `source` to `target` prevented by a "to and by that permanent" effect? */
+function damagePreventedFor(s, source, target) {
+  const shielded = (id, oid) => s.timedEffects.some(e => e.kind === 'preventDamage' && e.id === id && e.oid === oid);
+  if (source && find(s, source.id) === source && shielded(source.id, source.oid)) return true; // a source on the battlefield
+  if (target.kind === 'perm') { const t = find(s, target.id); if (t && shielded(t.id, t.oid)) return true; }
+  return false;
+}
+
 /**
  * Deal damage, applying replacement effects. Returns { dealt }. opts.combat marks combat
  * damage; opts.gains collects lifelink so simultaneous combat damage is ONE life-gain event.
@@ -397,6 +409,8 @@ function applyDamage(s, source, target, n, opts = {}) {
   if (!(n > 0)) return { dealt: 0 };
   // "Prevent all combat damage that would be dealt this turn" (Tangle) — unless damage can't be prevented.
   if (opts.combat && s.preventCombatDamage && !s.noPrevention) return { dealt: 0 };
+  // "Prevent all damage that would be dealt to and dealt by target permanent" (Kiora +1).
+  if (!s.noPrevention && damagePreventedFor(s, source, target)) return { dealt: 0 };
   let ev = { source, sourceController: source ? source.controller : null, target, n, combat: !!opts.combat, asCounters: false };
   for (const perm of s.battlefield) {
     const st = staticOf(perm);
@@ -658,6 +672,14 @@ function makeFx(s, key, ctx) {
     /** An effect with no duration (e.g. Nissa: the land stays a creature). */
     addPermanentMod: (id, mod) => { const c = find(s, id); if (c) c.mods.push({ ...mod }); },
     untap: (id) => { const c = find(s, id); if (c) c.tapped = false; },
+    tap: (id) => { const c = find(s, id); if (c) c.tapped = true; },
+    /** "You may play an additional land this turn." */
+    extraLandDrop: (p) => { s.players[p].extraLands += 1; },
+    /** "Until your next turn, prevent all damage that would be dealt to and dealt by" that permanent (this object only). */
+    preventDamageToAndBy: (id) => {
+      const c = find(s, id);
+      if (c) s.timedEffects.push({ kind: 'preventDamage', controller: ctx.controller, createdTurn: s.turn, id: c.id, oid: c.oid });
+    },
     createToken,
     investigate: (p) => createToken(p, CLUE),
     /** A delayed triggered ability ("at end of combat", "at the beginning of the next end step"). */
@@ -945,6 +967,7 @@ function manaSources(s, p, excludeId) {
   const out = [];
   for (const c of s.battlefield) {
     if (c.controller !== p || c.tapped || c.id === excludeId) continue;
+    if (restricted(s, c, 'cantActivate')) continue; // Koma: "its activated abilities can't be activated"
     const units = manaUnits(s, c);
     if (!units) continue;
     if (isType(c, 'Creature', s) && c.sick && !hasKw(c, 'haste')) continue;
@@ -988,7 +1011,7 @@ function maxX(s, p, costStr, extra) {
 function manaAbilityOptions(s, p) {
   const out = [];
   for (const c of s.battlefield) {
-    if (c.controller !== p) continue;
+    if (c.controller !== p || restricted(s, c, 'cantActivate')) continue;
     const impl = implOf(c);
     if (!impl || !impl.abilities) continue;
     for (const [k, a] of Object.entries(impl.abilities)) {
@@ -1016,6 +1039,7 @@ const ALT_CONDITIONS = {
   spectacle: (s, p) => s.players[1 - p].lostLifeThisTurn, // an opponent lost life this turn
   blitz: () => true,                                      // haste, dies → draw, sacrificed at next end step
   flashback: () => true,                                  // from the graveyard; exiled when it leaves the stack
+  overload: () => true,                                   // "change 'target' in its text to 'each'"
 };
 
 /** Alternative costs usable for a card cast from `zone` (altCosts[].zones defaults to hand/exile). */
@@ -1033,14 +1057,15 @@ function faceInfo(card, face, alt) {
     if (!ch.adventure) return null;
     return { name: ch.adventure.name, types: ch.adventure.types, colors: ch.colors || [], cost: ch.adventure.manaCost, impl: impl.adventure, permanent: false, flash: false };
   }
-  let cost = ch.manaCost, life = 0;
+  let cost = ch.manaCost, life = 0, part = 'spell';
   if (alt) {
     const a = (impl.altCosts || []).find(x => x.kind === alt);
     if (!a) return null;
     cost = a.cost;
     life = a.life || 0;
+    if (a.spell) part = a.spell; // overload: the spell with "each" instead of "target"
   }
-  return { name: ch.name, types: ch.types, colors: ch.colors || [], cost, life, impl: impl.spell, permanent: ch.isPermanent, flash: ch.keywords.includes('flash') };
+  return { name: ch.name, types: ch.types, colors: ch.colors || [], cost, life, impl: impl[part], part, permanent: ch.isPermanent, flash: ch.keywords.includes('flash') };
 }
 
 /** Cost increases/reductions from static abilities (Thalia: noncreature spells cost {1} more). */
@@ -1070,7 +1095,7 @@ function castSources(s, p) {
 }
 
 function canPlayLand(s, p, src) {
-  return isType(src.card, 'Land', s) && !src.onlyMain && !src.altOnly && sorceryTiming(s, p) && s.players[p].landsPlayed < 1;
+  return isType(src.card, 'Land', s) && !src.onlyMain && !src.altOnly && sorceryTiming(s, p) && s.players[p].landsPlayed < 1 + s.players[p].extraLands;
 }
 
 /** Concrete cast options for one source: [{ face, alt, targets, x }]. */
@@ -1167,7 +1192,14 @@ function activatedOf(s, c, zone) {
   return out;
 }
 
+/** "Sacrifice another <kind>" costs: the permanents p could sacrifice for ability `a` of `c`. */
+function sacrificeOptions(s, p, c, a) {
+  return s.battlefield.filter(x => x.controller === p && x.id !== c.id && a.sacrificeOther(s, x, c, helpers(s))).map(x => x.id);
+}
+
 function canActivate(s, p, c, a, zone = 'battlefield') {
+  if (zone === 'battlefield' && restricted(s, c, 'cantActivate')) return false; // Koma
+  if (a.sacrificeOther && !sacrificeOptions(s, p, c, a).length) return false;
   if (a.loyalty !== undefined) {
     const st = staticOf(c);
     const instant = st.loyaltyInstantSpeed && st.loyaltyInstantSpeed(s, c);
@@ -1192,13 +1224,20 @@ function activationOptions(s, p) {
       let xs = [undefined];
       if (a.loyalty === 'X') xs = Array.from({ length: (c.counters.loyalty || 0) + 1 }, (_, n) => n);
       else if (hasManaX(a)) xs = [maxX(s, p, a.cost, 0)];
-      for (const targets of targetCombos(s, p, a.targets, c.id)) {
-        for (const rem of removals) {
-          for (const x of xs) {
-            const act = { type: 'activate', player: p, cardId: c.id, ability, targets };
-            if (rem) act.removeFrom = rem;
-            if (x !== undefined) act.x = x;
-            out.push(act);
+      const sacs = a.sacrificeOther ? sacrificeOptions(s, p, c, a) : [null];
+      for (const mode of a.modes ? a.modes.map((m, i) => i) : [undefined]) {
+        for (const targets of targetCombos(s, p, mode === undefined ? a.targets : a.modes[mode].targets, c.id)) {
+          for (const rem of removals) {
+            for (const x of xs) {
+              for (const sac of sacs) {
+                const act = { type: 'activate', player: p, cardId: c.id, ability, targets };
+                if (mode !== undefined) act.mode = mode;
+                if (rem) act.removeFrom = rem;
+                if (x !== undefined) act.x = x;
+                if (sac) act.sacrifice = sac;
+                out.push(act);
+              }
+            }
           }
         }
       }
@@ -1376,8 +1415,7 @@ function runStep(s) {
           if (c.skipNextUntap) { delete c.skipNextUntap; continue; } // Tangle
           c.tapped = false;
         }
-        s.players[a].landsPlayed = 0;
-        for (const P of s.players) { P.lostLifeThisTurn = false; P.permanentLeftThisTurn = false; }
+        for (const P of s.players) { P.lostLifeThisTurn = false; P.permanentLeftThisTurn = false; P.landsPlayed = 0; P.extraLands = 0; } // "this turn" counters
         s.step = 'upkeep';
         continue;
       case 'upkeep':
@@ -1524,7 +1562,7 @@ function resolveTop(s) {
     return true;
   }
   const card = item.card;
-  const f = faceInfo(card, item.face, null);
+  const f = faceInfo(card, item.face, item.alt);
   if (f.permanent && item.face !== 'adventure') {
     s.stack.splice(s.stack.indexOf(item), 1);
     const opts = {};
@@ -1542,7 +1580,7 @@ function resolveTop(s) {
   if (f.impl) {
     fizzled = allTargetsIllegal(s, item.controller, spellSpec(f.impl, item.modes), item.targets, card.id);
     if (!fizzled) {
-      const key = `${card.name}#${item.face === 'adventure' ? 'adventure' : 'spell'}`;
+      const key = `${card.name}#${item.face === 'adventure' ? 'adventure' : f.part}`;
       const ctx = { controller: item.controller, sourceId: card.id, sourceOid: null, sourceName: card.name, targets: item.targets, ev: null, x: item.x || 0, manaSpent: item.manaSpent || 0, modes: item.modes || null, source: card };
       f.impl.resolve(makeFx(s, key, ctx), ctx);
     }
@@ -1786,6 +1824,7 @@ function applyAction(s, action) {
       }
       s.combat.blocks = blocks.map(b => ({ blocker: b.blocker, attacker: b.attacker }));
       s.combat.blockedIds = [...new Set(blocks.map(b => b.attacker))];
+      for (const b of s.combat.blocks) emit(s, { type: 'blocks', blockerId: b.blocker, attackerId: b.attacker }); // "whenever this creature blocks"
       givePriority(s, s.active);
       return s;
     }
@@ -1888,7 +1927,14 @@ function applyAction(s, action) {
           if (!Number.isInteger(x) || x < (a.minX || 0)) fail('invalid X'); // e.g. "X can't be 0"
         }
         const targets = action.targets || [];
-        validateTargets(s, p, a.targets || [], targets, `${c.name} ability`, c.id);
+        let mode;
+        if (a.modes) { // "choose one" activated ability
+          mode = action.mode;
+          if (!Number.isInteger(mode) || mode < 0 || mode >= a.modes.length) fail('choose one mode');
+        } else if (action.mode !== undefined) fail('this ability has no modes');
+        validateTargets(s, p, (mode === undefined ? a.targets : a.modes[mode].targets) || [], targets, `${c.name} ability`, c.id);
+        if (a.sacrificeOther) { if (!sacrificeOptions(s, p, c, a).includes(action.sacrifice)) fail('invalid permanent to sacrifice'); }
+        else if (action.sacrifice !== undefined) fail('this ability sacrifices nothing else');
         if (a.removeCounters) {
           const want = JSON.stringify((action.removeFrom || []).slice().sort());
           if (!counterRemovalOptions(s, p, a.removeCounters).some(o => JSON.stringify(o.slice().sort()) === want)) fail('invalid counters to remove');
@@ -1905,6 +1951,8 @@ function applyAction(s, action) {
           ev = { loyalty: c.counters.loyalty }; // last known loyalty, if it leaves before resolving
         }
         const item = { kind: 'ability', key: entry.key, sourceId: c.id, sourceOid: c.oid || null, sourceName: c.name, controller: p, targets: lockTargets(s, targets), ev, x };
+        if (mode !== undefined) item.mode = mode;
+        if (a.sacrificeOther) leaveBattlefield(s, action.sacrifice, 'graveyard');
         if (a.sacrifice) leaveBattlefield(s, c.id, 'graveyard');
         if (a.exileSelf) { P.graveyard.splice(P.graveyard.indexOf(c), 1); P.exile.push(c); } // e.g. eternalize
         if (a.discardSelf) { P.hand.splice(P.hand.indexOf(c), 1); P.graveyard.push(c); }     // e.g. cycling
@@ -1927,7 +1975,7 @@ function applyAction(s, action) {
 module.exports = {
   createGame, legalActions, applyAction,
   // exposed for tests, invariants and the bot
-  STEPS, IMPLEMENTED_KEYWORDS, unimplementedText, spellSpec, powerOf, toughOf, hasKw, isType, find, baseChar, staticOf, helpers,
+  STEPS, IMPLEMENTED_KEYWORDS, unimplementedText, spellSpec, faceInfo, powerOf, toughOf, hasKw, isType, find, baseChar, staticOf, helpers,
   isIndestructible, colorsOf, manaUnits,
   lookup, devotion, eligibleAttackers, eligibleBlockers, canBlock, manaSources, checkSBA, blankState, newCard,
   enterBattlefield, runStep, givePriority, MAX_HAND,

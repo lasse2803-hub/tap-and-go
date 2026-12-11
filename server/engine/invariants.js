@@ -48,7 +48,7 @@ function checkInvariants(s) {
     const P = s.players[p];
     if (!isInt(P.life) || !isInt(P.poison)) v.push(`P${p} life/poison not integers`);
     for (const [col, n] of Object.entries(P.pool || {})) if (!isInt(n) || n < 0) v.push(`P${p} mana pool ${col}=${n}`);
-    if (P.landsPlayed > 1) v.push(`P${p} played ${P.landsPlayed} lands this turn`);
+    if (P.landsPlayed > 1 + (P.extraLands || 0)) v.push(`P${p} played ${P.landsPlayed} lands this turn`);
     for (const z of ['hand', 'library']) for (const c of P[z]) {
       if (c.tapped || c.damage || Object.keys(c.counters).length || (c.mods && c.mods.length) || c.playable || c.onAdventure) {
         v.push(`${c.name} in ${z} carries battlefield/exile state`);

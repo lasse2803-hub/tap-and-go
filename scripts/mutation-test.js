@@ -19,7 +19,7 @@ const GAME = path.join(ROOT, 'server/engine/game.js');
 const CARDS = path.join(ROOT, 'server/engine/cards/index.js');
 const MANA = path.join(ROOT, 'server/engine/mana.js');
 const CARDDB = path.join(ROOT, 'server/engine/cardDb.js');
-const TESTS = 'node --test test/engine.test.js test/engine.redaggro.test.js test/engine.whiteknight.test.js test/engine.blackdevotion.test.js test/engine.monogreen.test.js test/engine.greenpower.test.js test/engine.bluecontrol.test.js test/engine.azorius.test.js test/engine.boros.test.js';
+const TESTS = 'node --test test/engine.test.js test/engine.redaggro.test.js test/engine.whiteknight.test.js test/engine.blackdevotion.test.js test/engine.monogreen.test.js test/engine.greenpower.test.js test/engine.bluecontrol.test.js test/engine.azorius.test.js test/engine.boros.test.js test/engine.simic.test.js';
 
 const MUTATIONS = [
   // ── Core rules (M1) ──
@@ -29,7 +29,7 @@ const MUTATIONS = [
   [GAME, 'resolved spell vanishes', 'else s.players[card.owner][zone].push(card);', 'else {}'],
   [GAME, 'deathtouch not lethal', '(c.deathtouched && c.damage > 0)', 'false'],
   [GAME, 'flying evasion removed', "if (hasKw(attacker, 'flying') && !hasKw(blocker, 'flying') && !hasKw(blocker, 'reach')) return false;", ''],
-  [GAME, 'two lands per turn allowed', 's.players[p].landsPlayed < 1;', 's.players[p].landsPlayed < 2;'],
+  [GAME, 'two lands per turn allowed', 's.players[p].landsPlayed < 1 + s.players[p].extraLands;', 's.players[p].landsPlayed < 2 + s.players[p].extraLands;'],
   [GAME, 'legend rule off', 'if (!baseChar(c).isLegendary) continue;', 'continue;'],
   [GAME, "lifelink off", "if (source && hasKw(source, 'lifelink')) {", "if (false) {"],
   [GAME, 'stack resolves bottom first', 'const item = s.stack[s.stack.length - 1];', 'const item = s.stack[0];'],
@@ -44,7 +44,7 @@ const MUTATIONS = [
   [GAME, "can't block ignored", "&& !staticSays(s, c, 'cantBlock') && !restricted(s, c, 'cantBlock'));", "&& !restricted(s, c, 'cantBlock'));"],
   [GAME, "becomes-target event never emitted", "  for (const t of item.targets || []) {", "  for (const t of []) {"],
   [GAME, 'scry bottom puts cards on top', 'lib.push(...bottom.map(byId));', 'lib.unshift(...bottom.map(byId));'],
-  [GAME, '"this turn" life loss never resets', 'for (const P of s.players) { P.lostLifeThisTurn = false; P.permanentLeftThisTurn = false; }', 'for (const P of s.players) { P.permanentLeftThisTurn = false; }'],
+  [GAME, '"this turn" life loss never resets', 'P.lostLifeThisTurn = false; P.permanentLeftThisTurn = false; P.landsPlayed = 0;', 'P.permanentLeftThisTurn = false; P.landsPlayed = 0;'],
   [GAME, "trigger targets auto-picked, never asked", "if (choices.length > 1) {", "if (false) {"],
   // ── M2 machinery for White Knight ──
   [GAME, 'Thalia tax ignored', 'if (st.spellCostDelta) n += st.spellCostDelta(', 'if (false) n += st.spellCostDelta('],
@@ -64,7 +64,7 @@ const MUTATIONS = [
   [GAME, 'undying ignores +1/+1 counters', "if (hasKw(card, 'undying') && !(card.counters['+1/+1'] > 0)) selfKeys.push('#undying');", "if (hasKw(card, 'undying')) selfKeys.push('#undying');"],
   [GAME, 'granted dies triggers never fire', "for (const m of modsOf(card)) for (const g of m.grant || []) if (lookup(g).on === 'dies' && lookup(g).self) selfKeys.push(g);", ''],
   [GAME, 'revolt never set', 's.players[card.controller].permanentLeftThisTurn = true; // revolt', ''],
-  [GAME, 'revolt never resets', 'for (const P of s.players) { P.lostLifeThisTurn = false; P.permanentLeftThisTurn = false; }', 'for (const P of s.players) { P.lostLifeThisTurn = false; }'],
+  [GAME, 'revolt never resets', 'P.lostLifeThisTurn = false; P.permanentLeftThisTurn = false; P.landsPlayed = 0;', 'P.lostLifeThisTurn = false; P.landsPlayed = 0;'],
   [GAME, 'damage triggers never fire', "emit(s, { type: 'damaged',", "if (false) emit(s, { type: 'damaged',"],
   [GAME, 'blitz sacrifice never scheduled', "addDelayed(s, 'end', '#blitzSacrifice',", "if (false) addDelayed(s, 'end', '#blitzSacrifice',"],
   [GAME, "blitz gives no haste", "opts.mods = [{ keywords: ['haste'], grant: ['#blitzDraw'] }];", "opts.mods = [{ grant: ['#blitzDraw'] }];"],
@@ -274,6 +274,56 @@ const MUTATIONS = [
   [CARDS, 'Sacred Foundry free', "'Sacred Foundry': { complete: true, static: { etbPayLife: 2 } },", "'Sacred Foundry': { complete: true, static: {} },"],
   [CARDS, 'Inspiring Vantage two or more', ".length > 2,\n    },\n  },\n\n  // \"{T}: Add {C}. / {T}: Add {R} or {W}.", ".length > 1,\n    },\n  },\n\n  // \"{T}: Add {C}. / {T}: Add {R} or {W}."],
   [CARDS, 'Battlefield Forge painless', "'Battlefield Forge': { complete: true, static: { painColors: ['R', 'W'] } },", "'Battlefield Forge': { complete: true, static: {} },"],
+  // Simic Control
+  [GAME, 'no blocks event', "      for (const b of s.combat.blocks) emit(s, { type: 'blocks', blockerId: b.blocker, attackerId: b.attacker }); // \"whenever this creature blocks\"\n", ''],
+  [GAME, 'Kiora prevention ignored', "  if (!s.noPrevention && damagePreventedFor(s, source, target)) return { dealt: 0 };\n", ''],
+  [GAME, 'prevention misses damage dealt by it', "  if (source && find(s, source.id) === source && shielded(source.id, source.oid)) return true; // a source on the battlefield\n", ''],
+  [GAME, 'prevention misses damage dealt to it', "  if (target.kind === 'perm') { const t = find(s, target.id); if (t && shielded(t.id, t.oid)) return true; }\n", ''],
+  [GAME, 'prevention follows a new object', "e.kind === 'preventDamage' && e.id === id && e.oid === oid", "e.kind === 'preventDamage' && e.id === id"],
+  [GAME, 'prevention never ends', "createdTurn: s.turn, id: c.id, oid: c.oid", "createdTurn: s.turn + 100, id: c.id, oid: c.oid"],
+  [GAME, 'no extra land drop', 'extraLandDrop: (p) => { s.players[p].extraLands += 1; },', 'extraLandDrop: () => {},'],
+  [GAME, 'land plays never reset', 'P.permanentLeftThisTurn = false; P.landsPlayed = 0; P.extraLands = 0; }', 'P.permanentLeftThisTurn = false; P.extraLands = 0; }'],
+  [GAME, 'extra land drop never resets', 'P.landsPlayed = 0; P.extraLands = 0; }', 'P.landsPlayed = 0; }'],
+  [GAME, 'extra land drops ignored', 's.players[p].landsPlayed < 1 + s.players[p].extraLands;', 's.players[p].landsPlayed < 1;'],
+  [GAME, "can't-activate ignored for abilities", "  if (zone === 'battlefield' && restricted(s, c, 'cantActivate')) return false; // Koma\n", ''],
+  [GAME, "can't-activate ignored for mana", "    if (restricted(s, c, 'cantActivate')) continue; // Koma: \"its activated abilities can't be activated\"\n", ''],
+  [GAME, 'sacrifice cost not paid', "        if (a.sacrificeOther) leaveBattlefield(s, action.sacrifice, 'graveyard');\n", ''],
+  [GAME, 'sacrifice itself as "another"', 'x.controller === p && x.id !== c.id && a.sacrificeOther', 'x.controller === p && a.sacrificeOther'],
+  [GAME, 'any sacrifice accepted', "if (!sacrificeOptions(s, p, c, a).includes(action.sacrifice)) fail('invalid permanent to sacrifice');", ''],
+  [GAME, 'ability mode not recorded', '        if (mode !== undefined) item.mode = mode;\n', ''],
+  [GAME, 'overload ignored on resolution', 'const f = faceInfo(card, item.face, item.alt);\n  if (f.permanent', 'const f = faceInfo(card, item.face, null);\n  if (f.permanent'],
+  [GAME, 'overload never offered', "  overload: () => true,", "  overload: () => false,"],
+  [GAME, 'overload keeps the target', '    if (a.spell) part = a.spell; // overload', '    // overload'],
+  [GAME, 'shock land helper says free', 'etbPayLife: (c) => staticOf(c).etbPayLife || 0,', 'etbPayLife: () => 0,'],
+  [CARDS, 'Koma can be countered', "  'Koma, Cosmos Serpent': {\n    complete: true,\n    static: { cantBeCountered: true },", "  'Koma, Cosmos Serpent': {\n    complete: true,"],
+  [CARDS, 'Koma coil only in your upkeep', "coil: { kind: 'trigger', on: 'upkeep', resolve:", "coil: { kind: 'trigger', on: 'upkeep', match: (s, ev, c) => ev.player === c.controller, resolve:"],
+  [CARDS, 'Koma coil for the opponent', 'fx.createToken(ctx.controller, KOMAS_COIL)', 'fx.createToken(fx.opponentOf(ctx.controller), KOMAS_COIL)'],
+  [CARDS, 'Koma sacrifices any creature', "sacrificeOther: (s, c, self, h) => h.subtypes(c).includes('Serpent'),", "sacrificeOther: (s, c, self, h) => h.isType(c, 'Creature'),"],
+  [CARDS, 'Koma tap leaves abilities on', ' fx.addMod(ctx.targets[0].id, { cantActivate: true });', ''],
+  [CARDS, "Koma doesn't tap", 'fx.tap(ctx.targets[0].id); ', ''],
+  [CARDS, 'Koma indestructible forever', "if (k) fx.addMod(k.id, { keywords: ['indestructible'] });", "if (k) fx.addPermanentMod(k.id, { keywords: ['indestructible'] });"],
+  [CARDS, 'Gargaroth ignores blocks', "      blocks: { kind: 'trigger', on: 'blocks', match: (s, ev, c) => ev.blockerId === c.id, modes: GARGAROTH_MODES },\n", ''],
+  [CARDS, 'Gargaroth triggers on any attacker', "on: 'attacks', match: (s, ev, c) => ev.attackerId === c.id, modes: GARGAROTH_MODES", "on: 'attacks', modes: GARGAROTH_MODES"],
+  [CARDS, 'Gargaroth gains 2 life', "resolve: (fx, ctx) => fx.gainLife(ctx.controller, 3) },\n  { label: 'Draw a card'", "resolve: (fx, ctx) => fx.gainLife(ctx.controller, 2) },\n  { label: 'Draw a card'"],
+  [CARDS, 'Gargaroth draws nothing', "{ label: 'Draw a card', targets: [], resolve: (fx, ctx) => fx.draw(ctx.controller, 1) },", "{ label: 'Draw a card', targets: [], resolve: () => {} },"],
+  [CARDS, 'Kiora +1 targets your own', "targets: [{ perm: (s, c, ctrl) => c.controller !== ctrl }],\n        resolve: (fx, ctx) => fx.preventDamageToAndBy", "targets: [{ perm: () => true }],\n        resolve: (fx, ctx) => fx.preventDamageToAndBy"],
+  [CARDS, 'Kiora −1 draws nothing', 'resolve: (fx, ctx) => { fx.draw(ctx.controller, 1); fx.extraLandDrop(ctx.controller); } },', 'resolve: (fx, ctx) => { fx.extraLandDrop(ctx.controller); } },'],
+  [CARDS, 'Kraken at every end step', "kind: 'trigger', detached: true, on: 'endStep', match: (s, ev, c) => ev.player === c.controller,\n        resolve: (fx, ctx) => fx.createToken(ctx.controller, KRAKEN),", "kind: 'trigger', detached: true, on: 'endStep',\n        resolve: (fx, ctx) => fx.createToken(ctx.controller, KRAKEN),"],
+  [CARDS, 'Growth Spiral draws nothing', "      resolve: (fx, ctx) => {\n        fx.draw(ctx.controller, 1);\n        const lands = fx.hand", "      resolve: (fx, ctx) => {\n        const lands = fx.hand"],
+  [CARDS, 'Growth Spiral land enters tapped', "  fx.move(id, ['hand'], 'battlefield', { controller: ctx.controller });\n}", "  fx.move(id, ['hand'], 'battlefield', { controller: ctx.controller, tapped: true });\n}"],
+  [CARDS, 'Growth Spiral shock land always paid', "payLife: option === 'pay' });", 'payLife: true });'],
+  [CARDS, 'Decisive Denial fights with an illegal target', "if (fx.isLegalTarget(PRIMAL_MINE, mine) && fx.isLegalTarget('creatureYouDontControl', theirs)) fx.fight(mine.id, theirs.id);", 'fx.fight(mine.id, theirs.id);'],
+  [CARDS, 'Decisive Denial asks {2}', "counterUnlessPays(fx, it.sid, it.controller, '{3}');\n      },\n      onPayOrCounter,\n    },\n  },\n\n  // \"Choose one — • Target creature gets +3/+3", "counterUnlessPays(fx, it.sid, it.controller, '{2}');\n      },\n      onPayOrCounter,\n    },\n  },\n\n  // \"Choose one — • Target creature gets +3/+3"],
+  [CARDS, 'Decisive Denial counters creature spells', "{ text: 'Counter target noncreature spell unless its controller pays {3}', targets: [NONCREATURE_SPELL] },", "{ text: 'Counter target noncreature spell unless its controller pays {3}', targets: ['spell'] },"],
+  [CARDS, 'Simic Charm +2/+2', 'if (m === 0) fx.pump(ctx.targets[0].id, 3, 3);', 'if (m === 0) fx.pump(ctx.targets[0].id, 2, 2);'],
+  [CARDS, 'Simic Charm hexproof for all', "for (const c of fx.state.battlefield.filter(x => x.controller === ctx.controller)) fx.addMod(c.id, { keywords: ['hexproof'] });", "for (const c of fx.state.battlefield) fx.addMod(c.id, { keywords: ['hexproof'] });"],
+  [CARDS, 'Simic Charm bounce does nothing', "        else fx.bounce(ctx.targets[0].id);\n      },\n    },\n  },\n\n  // \"Return target nonland permanent you don't control", "      },\n    },\n  },\n\n  // \"Return target nonland permanent you don't control"],
+  [CARDS, 'Cyclonic Rift targets your own', "const NONLAND_YOU_DONT_CONTROL = { perm: (s, c, ctrl, src, h) => !h.isType(c, 'Land') && c.controller !== ctrl };", "const NONLAND_YOU_DONT_CONTROL = { perm: (s, c, ctrl, src, h) => !h.isType(c, 'Land') };"],
+  [CARDS, 'Cyclonic Rift overload hits yours', "const each = fx.state.battlefield.filter(c => c.controller !== ctx.controller && !fx.isType(c, 'Land'))", "const each = fx.state.battlefield.filter(c => !fx.isType(c, 'Land'))"],
+  [CARDS, 'Cyclonic Rift overload hits lands', "const each = fx.state.battlefield.filter(c => c.controller !== ctx.controller && !fx.isType(c, 'Land'))", "const each = fx.state.battlefield.filter(c => c.controller !== ctx.controller)"],
+  [CARDS, 'Breeding Pool free', "'Breeding Pool': { complete: true, static: { etbPayLife: 2 } },", "'Breeding Pool': { complete: true, static: {} },"],
+  [CARDS, 'Hinterland Harbor counts any land', "&& h.isType(c, 'Land') && (h.subtypes(c).includes('Forest') || h.subtypes(c).includes('Island'))),", "&& h.isType(c, 'Land')),"],
+  [CARDS, 'Yavimaya Coast painless', "'Yavimaya Coast': { complete: true, static: { painColors: ['G', 'U'] } },", "'Yavimaya Coast': { complete: true, static: {} },"],
 ];
 
 // Crash safety: originals are backed up to disk before anything is mutated. If a previous

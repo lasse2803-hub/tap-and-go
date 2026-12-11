@@ -131,6 +131,29 @@ const CREATURE = { perm: (s, c, ctrl, src, h) => h.isType(c, 'Creature') };
 /** Chandra +1: Chandra deals 2 damage to each opponent. */
 const chandraPing = (fx, ctx) => fx.damage(ctx.source, { kind: 'player', player: fx.opponentOf(ctx.controller) }, 2);
 
+const KOMAS_COIL = { name: "Koma's Coil", types: ['Creature'], subtypes: ['Serpent'], power: 3, toughness: 3, colors: ['U'] };
+const KRAKEN = { name: 'Kraken', types: ['Creature'], subtypes: ['Kraken'], power: 9, toughness: 9, colors: ['U'] };
+const NONCREATURE_SPELL = { spell: (s, it, ctrl, src, h) => it.kind === 'spell' && !h.spellTypes(it).includes('Creature') };
+const NONLAND_YOU_DONT_CONTROL = { perm: (s, c, ctrl, src, h) => !h.isType(c, 'Land') && c.controller !== ctrl };
+
+/** Elder Gargaroth: "choose one — • Create a 3/3 green Beast creature token. • You gain 3 life. • Draw a card." */
+const GARGAROTH_MODES = [
+  { label: 'Create a 3/3 green Beast creature token', targets: [], resolve: (fx, ctx) => fx.createToken(ctx.controller, BEAST) },
+  { label: 'You gain 3 life', targets: [], resolve: (fx, ctx) => fx.gainLife(ctx.controller, 3) },
+  { label: 'Draw a card', targets: [], resolve: (fx, ctx) => fx.draw(ctx.controller, 1) },
+];
+
+/** Put a land card from hand onto the battlefield; a shock land asks to pay life (else it enters tapped). Must be LAST. */
+function putLandFromHand(fx, ctx, id) {
+  const n = fx.etbPayLife(fx.card(id));
+  if (n && fx.state.players[ctx.controller].life >= n) {
+    fx.ask(ctx.controller, ['pay', 'tapped'], 'onShock', `Pay ${n} life, or it enters tapped?`, { id });
+    return;
+  }
+  fx.move(id, ['hand'], 'battlefield', { controller: ctx.controller });
+}
+const onShock = (fx, ctx, option) => fx.move(ctx.data.id, ['hand'], 'battlefield', { controller: ctx.controller, payLife: option === 'pay' });
+
 module.exports = {
   // ─── Red Aggro ──────────────────────────────────────────────────────────────
   // Monastery Swiftspear: haste + prowess → engine keywords, no entry needed.
@@ -1612,6 +1635,179 @@ module.exports = {
 
   // "{T}: Add {C}. / {T}: Add {R} or {W}. This land deals 1 damage to you."
   'Battlefield Forge': { complete: true, static: { painColors: ['R', 'W'] } },
+
+  // ─── Simic Control ──────────────────────────────────────────────────────────
+  // Impulse, Counterspell, Tangle, Cultivate, Elixir of Immortality: done earlier.
+  // Forest / Island: basic lands.
+
+  // "This spell can't be countered. / At the beginning of each upkeep, create a 3/3 blue Serpent
+  //  creature token named Koma's Coil. / Sacrifice another Serpent: Choose one — • Tap target
+  //  permanent. Its activated abilities can't be activated this turn. • Koma gains
+  //  indestructible until end of turn."
+  'Koma, Cosmos Serpent': {
+    complete: true,
+    static: { cantBeCountered: true },
+    abilities: {
+      coil: { kind: 'trigger', on: 'upkeep', resolve: (fx, ctx) => fx.createToken(ctx.controller, KOMAS_COIL) },
+      serpent: {
+        kind: 'activated',
+        sacrificeOther: (s, c, self, h) => h.subtypes(c).includes('Serpent'),
+        modes: [
+          {
+            label: "Tap target permanent. Its activated abilities can't be activated this turn",
+            targets: [{ perm: () => true }],
+            resolve: (fx, ctx) => { fx.tap(ctx.targets[0].id); fx.addMod(ctx.targets[0].id, { cantActivate: true }); },
+          },
+          {
+            label: 'Koma gains indestructible until end of turn',
+            targets: [],
+            resolve: (fx) => { const k = fx.sourcePermanent(); if (k) fx.addMod(k.id, { keywords: ['indestructible'] }); },
+          },
+        ],
+        // Bots: tap a would-be blocker before attacking; indestructible when something is coming.
+        botWants: (s, p, a, h) => {
+          if (a.mode === 1) return s.stack.some(i => i.controller !== p) && !h.isIndestructible(h.find(a.cardId));
+          const t = h.find(a.targets[0].id);
+          return !!t && !t.tapped && h.isType(t, 'Creature') && s.active === p;
+        },
+      },
+    },
+  },
+
+  // "Reach, vigilance, trample / Whenever this creature attacks or blocks, choose one — • Create
+  //  a 3/3 green Beast creature token. • You gain 3 life. • Draw a card."
+  'Elder Gargaroth': {
+    complete: true,
+    abilities: {
+      attacks: { kind: 'trigger', on: 'attacks', match: (s, ev, c) => ev.attackerId === c.id, modes: GARGAROTH_MODES },
+      blocks: { kind: 'trigger', on: 'blocks', match: (s, ev, c) => ev.blockerId === c.id, modes: GARGAROTH_MODES },
+    },
+  },
+
+  // "+1: Until your next turn, prevent all damage that would be dealt to and dealt by target
+  //  permanent an opponent controls. / −1: Draw a card. You may play an additional land this
+  //  turn. / −5: You get an emblem with 'At the beginning of your end step, create a 9/9 blue
+  //  Kraken creature token.'"
+  'Kiora, the Crashing Wave': {
+    complete: true,
+    abilities: {
+      prevent: {
+        kind: 'activated', loyalty: +1,
+        targets: [{ perm: (s, c, ctrl) => c.controller !== ctrl }],
+        resolve: (fx, ctx) => fx.preventDamageToAndBy(ctx.targets[0].id),
+      },
+      draw: { kind: 'activated', loyalty: -1, resolve: (fx, ctx) => { fx.draw(ctx.controller, 1); fx.extraLandDrop(ctx.controller); } },
+      ultimate: { kind: 'activated', loyalty: -5, resolve: (fx, ctx) => fx.emblem(ctx.controller, 'Kiora, the Crashing Wave#emblemKraken') },
+      // The emblem's ability (detached: Kiora herself doesn't have it).
+      emblemKraken: {
+        kind: 'trigger', detached: true, on: 'endStep', match: (s, ev, c) => ev.player === c.controller,
+        resolve: (fx, ctx) => fx.createToken(ctx.controller, KRAKEN),
+      },
+    },
+  },
+
+  // "Draw a card. You may put a land card from your hand onto the battlefield."
+  'Growth Spiral': {
+    complete: true,
+    spell: {
+      targets: [],
+      resolve: (fx, ctx) => {
+        fx.draw(ctx.controller, 1);
+        const lands = fx.hand(ctx.controller).filter(c => fx.isCardType(c, 'Land')).map(c => c.id);
+        if (lands.length) fx.chooseCards(ctx.controller, lands, { min: 0, max: 1, cont: 'onLand', pick: 'best', prompt: 'You may put a land card from your hand onto the battlefield' });
+      },
+      onLand: (fx, ctx, ids) => { if (ids.length) putLandFromHand(fx, ctx, ids[0]); },
+      onShock,
+    },
+  },
+
+  // "Choose one — • Target creature you control fights target creature you don't control.
+  //  • Counter target noncreature spell unless its controller pays {3}."
+  // (If either creature is an illegal target on resolution, neither deals or is dealt damage.)
+  'Decisive Denial': {
+    complete: true,
+    spell: {
+      chooseOne: true,
+      modes: [
+        { text: "Target creature you control fights target creature you don't control", targets: [PRIMAL_MINE, 'creatureYouDontControl'] },
+        { text: 'Counter target noncreature spell unless its controller pays {3}', targets: [NONCREATURE_SPELL] },
+      ],
+      // Bots: fight only when ours kills theirs.
+      botWants: (s, p, a, h) => {
+        if (a.modes[0] !== 0) return true;
+        const mine = h.find(a.targets[0].id), theirs = h.find(a.targets[1].id);
+        return h.powerOf(mine) >= h.toughnessOf(theirs) - theirs.damage;
+      },
+      resolve: (fx, ctx) => {
+        if (ctx.modes[0] === 0) {
+          const [mine, theirs] = ctx.targets;
+          if (fx.isLegalTarget(PRIMAL_MINE, mine) && fx.isLegalTarget('creatureYouDontControl', theirs)) fx.fight(mine.id, theirs.id);
+          return;
+        }
+        const it = fx.stackItem(ctx.targets[0].id);
+        counterUnlessPays(fx, it.sid, it.controller, '{3}');
+      },
+      onPayOrCounter,
+    },
+  },
+
+  // "Choose one — • Target creature gets +3/+3 until end of turn. • Permanents you control gain
+  //  hexproof until end of turn. • Return target creature to its owner's hand."
+  'Simic Charm': {
+    complete: true,
+    spell: {
+      chooseOne: true,
+      modes: [
+        { text: 'Target creature gets +3/+3 until end of turn', targets: [{ beneficial: true, ...CREATURE }] },
+        { text: 'Permanents you control gain hexproof until end of turn', targets: [] },
+        { text: "Return target creature to its owner's hand", targets: ['creature'] },
+      ],
+      // Bots: pump in combat; hexproof in response to the opponent; bounce any time.
+      botWants: (s, p, a) => {
+        const m = a.modes[0];
+        if (m === 0) return !!s.combat && (s.combat.attackers.some(x => x.id === a.targets[0].id) || s.combat.blocks.some(b => b.blocker === a.targets[0].id));
+        if (m === 1) return s.stack.some(i => i.controller !== p);
+        return true;
+      },
+      resolve: (fx, ctx) => {
+        const m = ctx.modes[0];
+        if (m === 0) fx.pump(ctx.targets[0].id, 3, 3);
+        else if (m === 1) { for (const c of fx.state.battlefield.filter(x => x.controller === ctx.controller)) fx.addMod(c.id, { keywords: ['hexproof'] }); }
+        else fx.bounce(ctx.targets[0].id);
+      },
+    },
+  },
+
+  // "Return target nonland permanent you don't control to its owner's hand. / Overload {6}{U}
+  //  (You may cast this spell for its overload cost. If you do, change 'target' in its text to 'each.')"
+  'Cyclonic Rift': {
+    complete: true,
+    altCosts: [{ kind: 'overload', cost: '{6}{U}', spell: 'overload' }],
+    spell: { targets: [NONLAND_YOU_DONT_CONTROL], resolve: (fx, ctx) => fx.bounce(ctx.targets[0].id) },
+    overload: {
+      targets: [],
+      botWants: (s, p, a, h) => s.battlefield.filter(c => c.controller !== p && !h.isType(c, 'Land')).length >= 2,
+      resolve: (fx, ctx) => {
+        const each = fx.state.battlefield.filter(c => c.controller !== ctx.controller && !fx.isType(c, 'Land')).map(c => c.id);
+        for (const id of each) fx.bounce(id);
+      },
+    },
+  },
+
+  // "({T}: Add {G} or {U}.) / As this land enters, you may pay 2 life. If you don't, it enters tapped."
+  'Breeding Pool': { complete: true, static: { etbPayLife: 2 } },
+
+  // "This land enters tapped unless you control a Forest or an Island. / {T}: Add {G} or {U}."
+  'Hinterland Harbor': {
+    complete: true,
+    static: {
+      etbTapped: (s, card, controller, h) => !s.battlefield.some(c => c.controller === controller && c.id !== card.id
+        && h.isType(c, 'Land') && (h.subtypes(c).includes('Forest') || h.subtypes(c).includes('Island'))),
+    },
+  },
+
+  // "{T}: Add {C}. / {T}: Add {G} or {U}. This land deals 1 damage to you."
+  'Yavimaya Coast': { complete: true, static: { painColors: ['G', 'U'] } },
 
   // ─── Tokens with abilities ──────────────────────────────────────────────────
   // Ugin's Spirit: "When that token leaves the battlefield, put the exiled card into your hand."
