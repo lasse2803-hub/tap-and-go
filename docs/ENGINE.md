@@ -111,7 +111,8 @@ the entry shape.
 | Azorius Control | ✅ 20/20 cards — `test/engine.azorius.test.js` |
 | Boros Burn | ✅ 16/16 cards — `test/engine.boros.test.js` |
 | Simic Control (Pokemon) | ✅ 17/17 cards — `test/engine.simic.test.js` |
-| other 4 preset decks | backlog (see `npm run sim`) |
+| Selesnya Midrange (Star Wars) | ✅ 18/18 cards — `test/engine.selesnya.test.js` |
+| other 3 preset decks | backlog (see `npm run sim`) |
 
 Engine machinery added for Red Aggro (reused by every later deck):
 triggered abilities on the stack (APNAP order, targets chosen when put on the stack,
@@ -251,6 +252,22 @@ Added for Simic Control:
 - **Putting a land onto the battlefield from an effect** (Growth Spiral) still asks a shock
   land's "pay 2 life or it enters tapped"; it isn't a land play.
 
+Added for Selesnya Midrange:
+- **Anthems** (`static.anthem(s, source, creature, h)` → a modifier or null): "creatures you
+  control get +1/+1" (Anthem of Champions) — also for creatures that enter later, gone when
+  the source leaves. Kept as derived modifiers like emblem statics.
+- **Effects a permanent has on itself while a condition holds** (`static.selfMods`), and
+  **monstrosity** (`fx.monstrosity`; "monstrous" is part of the object and ends when it leaves
+  the battlefield) — Fleecemane Lion: hexproof and indestructible while monstrous.
+- **Power/toughness equal to the number of creatures you control** (Burrowguard Mentor and
+  Voice of Resurgence's Elemental token) as characteristic-defining abilities.
+- **"If a spell or ability an opponent controls causes you to discard this card, put it onto
+  the battlefield instead"** (Loxodon Smiter, `static.opponentDiscardToBattlefield`); your own
+  discard effects and discarding to hand size still go to the graveyard.
+- "Whenever an opponent casts a spell during your turn" (Voice of Resurgence), "sacrifice this:
+  creatures you control gain indestructible", a land with a mana ability and a {T} ability
+  that can't pay for itself (Gavony Township), fast lands.
+
 ### Known simplifications
 
 - Cards outside finished decks: only their keywords and P/T work. The simulator lists
@@ -259,7 +276,8 @@ Added for Simic Control:
   payment offered). Lands outside finished decks: enters-tapped conditions, pain-land damage, pathway face
   choice (treated as either color), creature lands, utility abilities. Nykthos taps for
   {C} only.
-- `*`-power/toughness creatures (Adeline, Burrowguard Mentor, Tymaret) count as 0.
+- `*` power/toughness is defined per card (Adeline, Tymaret, Burrowguard Mentor, Voice's token); a
+  `*` card without an implementation counts as 0.
 - Double-faced cards use their front face.
 - Simultaneous triggers of one player go on the stack in event order (the player does
   not choose the order yet). Creatures put onto the battlefield attacking attack the

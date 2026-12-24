@@ -130,14 +130,24 @@ const EMBLEM_STATICS = {
   creaturesPlus2Flying: { power: 2, toughness: 2, keywords: ['flying'] },
 };
 /**
- * Continuous effects from emblems apply to every creature their owner controls, also ones
- * that enter later. They are kept as `derived` mods, recomputed before every SBA check and
- * when a permanent enters (so any characteristic query sees them).
+ * Continuous effects from static abilities and emblems: a permanent's effects on itself
+ * (`static.selfMods` — "as long as this is monstrous, it has hexproof"), anthems of other
+ * permanents (`static.anthem(s, source, creature, h)` → a mod or null — "creatures you control
+ * get +1/+1") and emblems. They apply to permanents that enter later too, so they are kept as
+ * `derived` mods, recomputed before every SBA check and when a permanent enters (so any
+ * characteristic query sees them).
  */
 function refreshDerived(s, only) {
+  const anthems = s.battlefield.filter(x => staticOf(x).anthem);
   for (const c of only ? [only] : s.battlefield) {
     c.mods = modsOf(c).filter(m => !m.derived);
+    const st = staticOf(c);
+    if (st.selfMods) for (const m of st.selfMods(s, c, helpers(s))) c.mods.push({ derived: true, ...m });
     if (!isType(c, 'Creature', s)) continue;
+    for (const src of anthems) {
+      const m = staticOf(src).anthem(s, src, c, helpers(s));
+      if (m) c.mods.push({ derived: true, ...m });
+    }
     for (const e of s.players[c.controller].emblems) if (EMBLEM_STATICS[e]) c.mods.push({ derived: true, ...EMBLEM_STATICS[e] });
   }
 }
@@ -294,7 +304,7 @@ function resetCard(c) {
   c.controller = c.owner; c.tapped = false; c.sick = false; c.damage = 0; c.deathtouched = false; c.counters = {}; c.mods = [];
   delete c.playable; delete c.onAdventure; delete c.linked; delete c.exiledUntilLeaves;
   delete c.oid; delete c.enteredTurn; delete c.loyaltyUsedTurn; delete c.attachedTo; delete c.transformed; delete c.faceDown;
-  delete c.skipNextUntap;
+  delete c.skipNextUntap; delete c.monstrous;
 }
 
 function drawCards(s, p, n) {
@@ -332,7 +342,7 @@ function enterBattlefield(s, card, controller, opts = {}) {
     if (opts.payLife) loseLife(s, controller, st.etbPayLife); else card.tapped = true;
   }
   s.battlefield.push(card);
-  refreshDerived(s, card);
+  refreshDerived(s, st.anthem ? null : card); // an anthem entering affects every creature
   if (opts.attacking && s.combat) s.combat.attackers.push({ id: card.id, target: opts.attacking });
   if (!card.token && unimplementedText(card.name)) s.stats.enteredWithoutImpl[card.name] = (s.stats.enteredWithoutImpl[card.name] || 0) + 1;
   emit(s, { type: 'etb', cardId: card.id });
@@ -686,11 +696,25 @@ function makeFx(s, key, ctx) {
     delayed: (when, abilityKey, ev) => addDelayed(s, when, abilityKey, ctx, ev),
     hand: (p) => s.players[p].hand.slice(),
     opponentOf: (p) => 1 - p,
-    /** Discard a specific card from p's hand. */
+    /**
+     * Discard a specific card from p's hand. A card with `static.opponentDiscardToBattlefield`
+     * (Loxodon Smiter) discarded by an opponent's spell or ability enters the battlefield instead.
+     */
     discard: (p, cardId) => {
       const P = s.players[p];
       const c = P.hand.find(x => x.id === cardId);
-      if (c) { P.hand.splice(P.hand.indexOf(c), 1); P.graveyard.push(c); }
+      if (!c) return;
+      P.hand.splice(P.hand.indexOf(c), 1);
+      if (ctx.controller !== p && staticOf(c).opponentDiscardToBattlefield) enterBattlefield(s, c, p);
+      else P.graveyard.push(c);
+    },
+    /** Monstrosity N (701.37): if it isn't monstrous, put N +1/+1 counters on it and it becomes monstrous. */
+    monstrosity: (id, n) => {
+      const c = find(s, id);
+      if (!c || c.monstrous) return;
+      c.counters['+1/+1'] = (c.counters['+1/+1'] || 0) + n;
+      c.monstrous = true;
+      refreshDerived(s, c);
     },
     /** Sacrifice a permanent (ignores indestructible). */
     sacrifice: (id) => { if (find(s, id)) leaveBattlefield(s, id, 'graveyard'); },

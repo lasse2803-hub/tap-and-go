@@ -15,11 +15,11 @@ et spil går tabt når serveren genstartes.
 | Milepæl | Indhold | Status |
 |---|---|---|
 | **M1** | Server-regelmotor (`server/engine/`), bots, simulator | ✅ færdig |
-| **M2** | Hvert kort i de 12 decks implementeret eksplicit, én test pr. kort | 🟡 8 af 12 decks færdige |
+| **M2** | Hvert kort i de 12 decks implementeret eksplicit, én test pr. kort | 🟡 9 af 12 decks færdige |
 | **M3** | Tynd klient: UI viser motorens tilstand og sender kun handlinger | ⬜ ikke startet |
 | **M4** | Betalt hosting (ingen dvale) + gemt spiltilstand | ⬜ ikke startet |
 
-Seneste commit: `e0879dd` (Simic Control). 254 tests grønne, 289/289 mutationer fanget,
+Seneste deck: Selesnya Midrange (2026-12-22). 269 tests grønne, 334/334 mutationer fanget,
 20.000 simulerede spil uden fejl.
 
 **Vigtigt:** Det spil der kører live i dag (`server/GameRoom.js` + `client/public/index.html`)
@@ -44,9 +44,9 @@ gamle spil kører videre uændret, indtil M3 erstatter det.
 
 ---
 
-## M2 — de 4 resterende decks
+## M2 — de 3 resterende decks
 
-Gør ét deck ad gangen, helt færdigt, før det næste. Opskrift (samme som de 8 færdige):
+Gør ét deck ad gangen, helt færdigt, før det næste. Opskrift (samme som de 9 færdige):
 
 1. Find deckets kort i `server/engine/data/decks.json`. Tjek farvereglen.
 2. Implementér hvert kort i `server/engine/cards/index.js` (ny sektion pr. deck, `complete: true`,
@@ -64,16 +64,12 @@ Gør ét deck ad gangen, helt færdigt, før det næste. Opskrift (samme som de 
 7. Commit, tjek med `git log` at committen faktisk skete, push.
 
 Simulatoren (`npm run sim`) lister de kort der mangler, sorteret efter hvor tit de spilles
-(i alt ~49). Basislande og rene keyword-/manakort (fx Llanowar Elves, Birds of Paradise)
+(i alt 36). Basislande og rene keyword-/manakort (fx Llanowar Elves, Birds of Paradise)
 virker allerede.
 
-### Selesnya Midrange (Star Wars) — ~15 kort
-Voice of Resurgence, Fleecemane Lion, Loxodon Smiter, Burrowguard Mentor, Selfless Spirit,
-Advent of the Wurm, Selesnya Charm, Heroic Intervention, Anthem of Champions, Ajani,
-Adversary of Tyrants, Temple Garden, Sunpetal Grove, Razorverge Thicket, Gavony Township.
-Forventet ny mekanik: `*`/`*`-styrke (i dag tæller den som 0), monstrosity, "hvis en modstander
-får dig til at kassere", sacrifice-evner der giver indestructible, fast lands, lande med
-aktiverede evner.
+### ✅ Selesnya Midrange (Star Wars) — færdig 2026-12-22
+Se `test/engine.selesnya.test.js`. Ny mekanik: anthems, monstrosity, `*`/`*` = antal creatures,
+"discard forårsaget af modstanderen → battlefield".
 
 ### Dimir Rogues — ~11 kort
 Thieves' Guild Enforcer, Soaring Thought-Thief, Merfolk Windrobber, Ruin Crab, Rankle,

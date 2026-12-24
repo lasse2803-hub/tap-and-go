@@ -154,6 +154,22 @@ function putLandFromHand(fx, ctx, id) {
 }
 const onShock = (fx, ctx, option) => fx.move(ctx.data.id, ['hand'], 'battlefield', { controller: ctx.controller, payLife: option === 'pay' });
 
+/** Voice of Resurgence's token: "This token's power and toughness are each equal to the number of creatures you control." */
+const VOICE_ELEMENTAL = { name: 'Elemental', types: ['Creature'], subtypes: ['Elemental'], power: 0, toughness: 0, colors: ['G', 'W'], impl: 'token:VoiceElemental' };
+const WURM = { name: 'Wurm', types: ['Creature'], subtypes: ['Wurm'], power: 5, toughness: 5, keywords: ['Trample'], colors: ['G'] };
+const KNIGHT_VIGILANCE = { name: 'Knight', types: ['Creature'], subtypes: ['Knight'], power: 2, toughness: 2, keywords: ['Vigilance'], colors: ['W'] };
+const CAT_LIFELINK = { name: 'Cat', types: ['Creature'], subtypes: ['Cat'], power: 1, toughness: 1, keywords: ['Lifelink'], colors: ['W'] };
+/** "… equal to the number of creatures you control." */
+const creaturesYouControl = (s, card, h) => s.battlefield.filter(c => c.controller === card.controller && h.isType(c, 'Creature')).length;
+/** Ajani +1: "up to two target creatures" (the same spec twice = an unordered pair). */
+const AJANI_CREATURE = { upTo: true, beneficial: true, perm: (s, c, ctrl, src, h) => h.isType(c, 'Creature') };
+/** Bots: protect the team when the opponent has something on the stack. */
+const opponentActing = (s, p) => s.stack.some(i => i.controller !== p);
+/** "<Permanents | Creatures> you control gain <keywords> until end of turn." (only those there on resolution) */
+const teamGains = (fx, ctx, keywords, creaturesOnly) => {
+  for (const c of fx.state.battlefield.filter(x => x.controller === ctx.controller && (!creaturesOnly || fx.isType(x, 'Creature')))) fx.addMod(c.id, { keywords });
+};
+
 module.exports = {
   // ─── Red Aggro ──────────────────────────────────────────────────────────────
   // Monastery Swiftspear: haste + prowess → engine keywords, no entry needed.
@@ -1809,8 +1825,164 @@ module.exports = {
   // "{T}: Add {C}. / {T}: Add {G} or {U}. This land deals 1 damage to you."
   'Yavimaya Coast': { complete: true, static: { painColors: ['G', 'U'] } },
 
+  // ─── Selesnya Midrange ──────────────────────────────────────────────────────
+  // Birds of Paradise: flying + a mana ability of any color (cardDb) — no entry needed.
+  // Collected Company: see Green Power. Forest / Plains: basic lands.
+
+  // "Whenever an opponent casts a spell during your turn and when this creature dies, create a
+  //  green and white Elemental creature token with 'This token's power and toughness are each
+  //  equal to the number of creatures you control.'"
+  'Voice of Resurgence': {
+    complete: true,
+    abilities: {
+      cast: {
+        kind: 'trigger', on: 'cast', match: (s, ev, c) => ev.player !== c.controller && s.active === c.controller,
+        resolve: (fx, ctx) => fx.createToken(ctx.controller, VOICE_ELEMENTAL),
+      },
+      dies: { kind: 'trigger', on: 'dies', self: true, resolve: (fx, ctx) => fx.createToken(ctx.controller, VOICE_ELEMENTAL) },
+    },
+  },
+
+  // "{3}{G}{W}: Monstrosity 1. / As long as this creature is monstrous, it has hexproof and indestructible."
+  'Fleecemane Lion': {
+    complete: true,
+    static: { selfMods: (s, c) => (c.monstrous ? [{ keywords: ['hexproof', 'indestructible'] }] : []) },
+    abilities: {
+      monstrosity: {
+        kind: 'activated', cost: '{3}{G}{W}',
+        botWants: (s, p, a, h) => !h.find(a.cardId).monstrous,
+        resolve: (fx) => { const c = fx.sourcePermanent(); if (c) fx.monstrosity(c.id, 1); },
+      },
+    },
+  },
+
+  // "This spell can't be countered. / If a spell or ability an opponent controls causes you to
+  //  discard this card, put it onto the battlefield instead of putting it into your graveyard."
+  'Loxodon Smiter': { complete: true, static: { cantBeCountered: true, opponentDiscardToBattlefield: true } },
+
+  // "Trample / Burrowguard Mentor's power and toughness are each equal to the number of creatures you control."
+  'Burrowguard Mentor': { complete: true, static: { power: creaturesYouControl, toughness: creaturesYouControl } },
+
+  // "Flying / Sacrifice this creature: Creatures you control gain indestructible until end of turn."
+  'Selfless Spirit': {
+    complete: true,
+    abilities: {
+      protect: {
+        kind: 'activated', sacrifice: true,
+        botWants: (s, p, a, h) => opponentActing(s, p) && s.battlefield.filter(c => c.controller === p && h.isType(c, 'Creature')).length >= 3,
+        resolve: (fx, ctx) => teamGains(fx, ctx, ['indestructible'], true),
+      },
+    },
+  },
+
+  // "Create a 5/5 green Wurm creature token with trample."
+  'Advent of the Wurm': {
+    complete: true,
+    spell: { targets: [], resolve: (fx, ctx) => fx.createToken(ctx.controller, WURM) },
+  },
+
+  // "Choose one — • Target creature gets +2/+2 and gains trample until end of turn. • Exile
+  //  target creature with power 5 or greater. • Create a 2/2 white Knight creature token with vigilance."
+  'Selesnya Charm': {
+    complete: true,
+    spell: {
+      chooseOne: true,
+      modes: [
+        { text: 'Target creature gets +2/+2 and gains trample until end of turn', targets: [{ beneficial: true, ...CREATURE }] },
+        { text: 'Exile target creature with power 5 or greater', targets: [{ perm: (s, c, ctrl, src, h) => h.isType(c, 'Creature') && h.powerOf(c) >= 5 }] },
+        { text: 'Create a 2/2 white Knight creature token with vigilance', targets: [] },
+      ],
+      // Bots: pump in combat; exile only the opponent's creatures; a Knight any time.
+      botWants: (s, p, a, h) => {
+        const m = a.modes[0];
+        if (m === 0) return !!s.combat && (s.combat.attackers.some(x => x.id === a.targets[0].id) || s.combat.blocks.some(b => b.blocker === a.targets[0].id));
+        if (m === 1) return h.find(a.targets[0].id).controller !== p;
+        return true;
+      },
+      resolve: (fx, ctx) => {
+        const m = ctx.modes[0];
+        if (m === 0) fx.pump(ctx.targets[0].id, 2, 2, ['trample']);
+        else if (m === 1) fx.exile(ctx.targets[0].id);
+        else fx.createToken(ctx.controller, KNIGHT_VIGILANCE);
+      },
+    },
+  },
+
+  // "Permanents you control gain hexproof and indestructible until end of turn."
+  'Heroic Intervention': {
+    complete: true,
+    spell: {
+      targets: [],
+      botWants: (s, p) => opponentActing(s, p),
+      resolve: (fx, ctx) => teamGains(fx, ctx, ['hexproof', 'indestructible'], false),
+    },
+  },
+
+  // "Creatures you control get +1/+1."
+  'Anthem of Champions': {
+    complete: true,
+    static: { anthem: (s, src, c) => (c.controller === src.controller ? { power: 1, toughness: 1 } : null) },
+  },
+
+  // "+1: Put a +1/+1 counter on each of up to two target creatures. / −2: Return target creature
+  //  card with mana value 2 or less from your graveyard to the battlefield. / −7: You get an
+  //  emblem with 'At the beginning of your end step, create three 1/1 white Cat creature tokens with lifelink.'"
+  'Ajani, Adversary of Tyrants': {
+    complete: true,
+    abilities: {
+      counters: {
+        kind: 'activated', loyalty: +1, targets: [AJANI_CREATURE, AJANI_CREATURE],
+        resolve: (fx, ctx) => { for (const t of ctx.targets) if (t && fx.isLegalTarget(AJANI_CREATURE, t)) fx.addCounter(t.id, '+1/+1', 1); },
+      },
+      raise: {
+        kind: 'activated', loyalty: -2, beneficial: true,
+        targets: [{ card: (s, c, ctrl, src, h) => c.owner === ctrl && h.isCardType(c, 'Creature') && h.mv(c) <= 2 }],
+        resolve: (fx, ctx) => fx.graveyardToBattlefield(ctx.targets[0].id, { controller: ctx.controller }),
+      },
+      ultimate: { kind: 'activated', loyalty: -7, resolve: (fx, ctx) => fx.emblem(ctx.controller, 'Ajani, Adversary of Tyrants#emblemCats') },
+      // The emblem's ability (detached: Ajani himself doesn't have it).
+      emblemCats: {
+        kind: 'trigger', detached: true, on: 'endStep', match: (s, ev, c) => ev.player === c.controller,
+        resolve: (fx, ctx) => { for (let i = 0; i < 3; i++) fx.createToken(ctx.controller, CAT_LIFELINK); },
+      },
+    },
+  },
+
+  // "({T}: Add {G} or {W}.) / As this land enters, you may pay 2 life. If you don't, it enters tapped."
+  'Temple Garden': { complete: true, static: { etbPayLife: 2 } },
+
+  // "This land enters tapped unless you control a Forest or a Plains. / {T}: Add {G} or {W}."
+  'Sunpetal Grove': {
+    complete: true,
+    static: {
+      etbTapped: (s, card, controller, h) => !s.battlefield.some(c => c.controller === controller && c.id !== card.id
+        && h.isType(c, 'Land') && (h.subtypes(c).includes('Forest') || h.subtypes(c).includes('Plains'))),
+    },
+  },
+
+  // "This land enters tapped unless you control two or fewer other lands. / {T}: Add {G} or {W}."
+  'Razorverge Thicket': {
+    complete: true,
+    static: {
+      etbTapped: (s, card, controller, h) => s.battlefield.filter(c => c.controller === controller && c.id !== card.id && h.isType(c, 'Land')).length > 2,
+    },
+  },
+
+  // "{T}: Add {C}. / {2}{G}{W}, {T}: Put a +1/+1 counter on each creature you control."
+  'Gavony Township': {
+    complete: true,
+    abilities: {
+      grow: {
+        kind: 'activated', cost: '{2}{G}{W}', tap: true,
+        botWants: (s, p, a, h) => s.battlefield.filter(c => c.controller === p && h.isType(c, 'Creature')).length >= 2,
+        resolve: (fx, ctx) => { for (const c of fx.creatures().filter(x => x.controller === ctx.controller)) fx.addCounter(c.id, '+1/+1', 1); },
+      },
+    },
+  },
+
   // ─── Tokens with abilities ──────────────────────────────────────────────────
   // Ugin's Spirit: "When that token leaves the battlefield, put the exiled card into your hand."
+  'token:VoiceElemental': { complete: true, static: { power: creaturesYouControl, toughness: creaturesYouControl } },
   'token:UginSpirit': {
     abilities: {
       returnCard: {

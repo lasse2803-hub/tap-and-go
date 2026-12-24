@@ -19,7 +19,7 @@ const GAME = path.join(ROOT, 'server/engine/game.js');
 const CARDS = path.join(ROOT, 'server/engine/cards/index.js');
 const MANA = path.join(ROOT, 'server/engine/mana.js');
 const CARDDB = path.join(ROOT, 'server/engine/cardDb.js');
-const TESTS = 'node --test test/engine.test.js test/engine.redaggro.test.js test/engine.whiteknight.test.js test/engine.blackdevotion.test.js test/engine.monogreen.test.js test/engine.greenpower.test.js test/engine.bluecontrol.test.js test/engine.azorius.test.js test/engine.boros.test.js test/engine.simic.test.js';
+const TESTS = 'node --test test/engine.test.js test/engine.redaggro.test.js test/engine.whiteknight.test.js test/engine.blackdevotion.test.js test/engine.monogreen.test.js test/engine.greenpower.test.js test/engine.bluecontrol.test.js test/engine.azorius.test.js test/engine.boros.test.js test/engine.simic.test.js test/engine.selesnya.test.js';
 
 const MUTATIONS = [
   // ── Core rules (M1) ──
@@ -324,6 +324,52 @@ const MUTATIONS = [
   [CARDS, 'Breeding Pool free', "'Breeding Pool': { complete: true, static: { etbPayLife: 2 } },", "'Breeding Pool': { complete: true, static: {} },"],
   [CARDS, 'Hinterland Harbor counts any land', "&& h.isType(c, 'Land') && (h.subtypes(c).includes('Forest') || h.subtypes(c).includes('Island'))),", "&& h.isType(c, 'Land')),"],
   [CARDS, 'Yavimaya Coast painless', "'Yavimaya Coast': { complete: true, static: { painColors: ['G', 'U'] } },", "'Yavimaya Coast': { complete: true, static: {} },"],
+  // Selesnya Midrange
+  [GAME, "anthems ignored", "      if (m) c.mods.push({ derived: true, ...m });", "      void m;"],
+  [GAME, "selfMods ignored", "if (st.selfMods) for (const m of st.selfMods(s, c, helpers(s))) c.mods.push({ derived: true, ...m });", "void st;"],
+  [GAME, "monstrous survives zone change", "delete c.skipNextUntap; delete c.monstrous;", "delete c.skipNextUntap;"],
+  [GAME, "monstrosity repeatable", "if (!c || c.monstrous) return;", "if (!c) return;"],
+  [GAME, "discard replacement ignores who discards", "if (ctx.controller !== p && staticOf(c).opponentDiscardToBattlefield)", "if (staticOf(c).opponentDiscardToBattlefield)"],
+  [GAME, "discard replacement off", "if (ctx.controller !== p && staticOf(c).opponentDiscardToBattlefield)", "if (false)"],
+  [GAME, "discarded Smiter under caster control", "staticOf(c).opponentDiscardToBattlefield) enterBattlefield(s, c, p);", "staticOf(c).opponentDiscardToBattlefield) enterBattlefield(s, c, ctx.controller);"],
+  [CARDS, "Voice triggers on any turn", "match: (s, ev, c) => ev.player !== c.controller && s.active === c.controller,", "match: (s, ev, c) => ev.player !== c.controller,"],
+  [CARDS, "Voice triggers on own spells", "match: (s, ev, c) => ev.player !== c.controller && s.active === c.controller,", "match: (s, ev, c) => s.active === c.controller,"],
+  [CARDS, "Voice no dies trigger", "      dies: { kind: 'trigger', on: 'dies', self: true, resolve: (fx, ctx) => fx.createToken(ctx.controller, VOICE_ELEMENTAL) },\n", ""],
+  [CARDS, "creature count includes opponent", "const creaturesYouControl = (s, card, h) => s.battlefield.filter(c => c.controller === card.controller && h.isType(c, 'Creature')).length;", "const creaturesYouControl = (s, card, h) => s.battlefield.filter(c => h.isType(c, 'Creature')).length;"],
+  [CARDS, "creature count includes lands", "const creaturesYouControl = (s, card, h) => s.battlefield.filter(c => c.controller === card.controller && h.isType(c, 'Creature')).length;", "const creaturesYouControl = (s, card, h) => s.battlefield.filter(c => c.controller === card.controller).length;"],
+  [CARDS, "Voice token mono-green", "colors: ['G', 'W'], impl: 'token:VoiceElemental' };", "colors: ['G'], impl: 'token:VoiceElemental' };"],
+  [CARDS, "Voice token 0/0", "'token:VoiceElemental': { complete: true, static: { power: creaturesYouControl, toughness: creaturesYouControl } },", "'token:VoiceElemental': { complete: true },"],
+  [CARDS, "Lion monstrous: hexproof only", "(c.monstrous ? [{ keywords: ['hexproof', 'indestructible'] }] : [])", "(c.monstrous ? [{ keywords: ['hexproof'] }] : [])"],
+  [CARDS, "Lion always hexproof", "(c.monstrous ? [{ keywords: ['hexproof', 'indestructible'] }] : [])", "[{ keywords: ['hexproof', 'indestructible'] }]"],
+  [CARDS, "Lion monstrosity 2", "if (c) fx.monstrosity(c.id, 1);", "if (c) fx.monstrosity(c.id, 2);"],
+  [CARDS, "Smiter counterable", "'Loxodon Smiter': { complete: true, static: { cantBeCountered: true, opponentDiscardToBattlefield: true } },", "'Loxodon Smiter': { complete: true, static: { opponentDiscardToBattlefield: true } },"],
+  [CARDS, "Burrowguard toughness printed", "'Burrowguard Mentor': { complete: true, static: { power: creaturesYouControl, toughness: creaturesYouControl } },", "'Burrowguard Mentor': { complete: true, static: { power: creaturesYouControl } },"],
+  [CARDS, "team effects hit opponent too", "fx.state.battlefield.filter(x => x.controller === ctx.controller && (!creaturesOnly || fx.isType(x, 'Creature')))", "fx.state.battlefield.filter(x => !creaturesOnly || fx.isType(x, 'Creature'))"],
+  [CARDS, "Selfless Spirit: all permanents", "teamGains(fx, ctx, ['indestructible'], true)", "teamGains(fx, ctx, ['indestructible'], false)"],
+  [CARDS, "Selfless Spirit not sacrificed", "kind: 'activated', sacrifice: true,\n        botWants: (s, p, a, h) => opponentActing(s, p)", "kind: 'activated',\n        botWants: (s, p, a, h) => opponentActing(s, p)"],
+  [CARDS, "Wurm without trample", "power: 5, toughness: 5, keywords: ['Trample'], colors: ['G'] };", "power: 5, toughness: 5, colors: ['G'] };"],
+  [CARDS, "Selesnya Charm pump no trample", "if (m === 0) fx.pump(ctx.targets[0].id, 2, 2, ['trample']);", "if (m === 0) fx.pump(ctx.targets[0].id, 2, 2);"],
+  [CARDS, "Selesnya Charm exiles any creature", "h.isType(c, 'Creature') && h.powerOf(c) >= 5 }", "h.isType(c, 'Creature') }"],
+  [CARDS, "Selesnya Charm power 4+", "h.isType(c, 'Creature') && h.powerOf(c) >= 5 }", "h.isType(c, 'Creature') && h.powerOf(c) >= 4 }"],
+  [CARDS, "Selesnya Charm destroys", "else if (m === 1) fx.exile(ctx.targets[0].id);", "else if (m === 1) fx.destroy(ctx.targets[0].id);"],
+  [CARDS, "Knight without vigilance", "power: 2, toughness: 2, keywords: ['Vigilance'], colors: ['W'] };\nconst CAT_LIFELINK", "power: 2, toughness: 2, colors: ['W'] };\nconst CAT_LIFELINK"],
+  [CARDS, "Heroic Intervention no hexproof", "teamGains(fx, ctx, ['hexproof', 'indestructible'], false)", "teamGains(fx, ctx, ['indestructible'], false)"],
+  [CARDS, "Heroic Intervention creatures only", "teamGains(fx, ctx, ['hexproof', 'indestructible'], false)", "teamGains(fx, ctx, ['hexproof', 'indestructible'], true)"],
+  [CARDS, "Anthem pumps opponent's creatures", "anthem: (s, src, c) => (c.controller === src.controller ? { power: 1, toughness: 1 } : null)", "anthem: (s, src, c) => ({ power: 1, toughness: 1 })"],
+  [CARDS, "Anthem +1/+0", "anthem: (s, src, c) => (c.controller === src.controller ? { power: 1, toughness: 1 } : null)", "anthem: (s, src, c) => (c.controller === src.controller ? { power: 1 } : null)"],
+  [CARDS, "Ajani +1 one target", "kind: 'activated', loyalty: +1, targets: [AJANI_CREATURE, AJANI_CREATURE],", "kind: 'activated', loyalty: +1, targets: [AJANI_CREATURE],"],
+  [CARDS, "Ajani -2 mana value 3", "loyalty: -2, beneficial: true,\n        targets: [{ card: (s, c, ctrl, src, h) => c.owner === ctrl && h.isCardType(c, 'Creature') && h.mv(c) <= 2 }]", "loyalty: -2, beneficial: true,\n        targets: [{ card: (s, c, ctrl, src, h) => c.owner === ctrl && h.isCardType(c, 'Creature') && h.mv(c) <= 3 }]"],
+  [CARDS, "Ajani -2 any graveyard", "loyalty: -2, beneficial: true,\n        targets: [{ card: (s, c, ctrl, src, h) => c.owner === ctrl && h.isCardType(c, 'Creature') && h.mv(c) <= 2 }]", "loyalty: -2, beneficial: true,\n        targets: [{ card: (s, c, ctrl, src, h) => h.isCardType(c, 'Creature') && h.mv(c) <= 2 }]"],
+  [CARDS, "Ajani -2 to hand", "resolve: (fx, ctx) => fx.graveyardToBattlefield(ctx.targets[0].id, { controller: ctx.controller }),", "resolve: (fx, ctx) => fx.graveyardToHand(ctx.targets[0].id),"],
+  [CARDS, "Ajani cats on every end step", "on: 'endStep', match: (s, ev, c) => ev.player === c.controller,\n        resolve: (fx, ctx) => { for (let i = 0; i < 3; i++) fx.createToken(ctx.controller, CAT_LIFELINK); },", "on: 'endStep',\n        resolve: (fx, ctx) => { for (let i = 0; i < 3; i++) fx.createToken(ctx.controller, CAT_LIFELINK); },"],
+  [CARDS, "Ajani two cats", "i < 3; i++) fx.createToken(ctx.controller, CAT_LIFELINK)", "i < 2; i++) fx.createToken(ctx.controller, CAT_LIFELINK)"],
+  [CARDS, "Cats without lifelink", "power: 1, toughness: 1, keywords: ['Lifelink'], colors: ['W'] };", "power: 1, toughness: 1, colors: ['W'] };"],
+  [CARDS, "Temple Garden free", "'Temple Garden': { complete: true, static: { etbPayLife: 2 } },", "'Temple Garden': { complete: true, static: {} },"],
+  [CARDS, "Sunpetal Grove counts any land", "&& h.isType(c, 'Land') && (h.subtypes(c).includes('Forest') || h.subtypes(c).includes('Plains'))),", "&& h.isType(c, 'Land')),"],
+  [CARDS, "Razorverge Thicket three or fewer", "  'Razorverge Thicket': {\n    complete: true,\n    static: {\n      etbTapped: (s, card, controller, h) => s.battlefield.filter(c => c.controller === controller && c.id !== card.id && h.isType(c, 'Land')).length > 2,", "  'Razorverge Thicket': {\n    complete: true,\n    static: {\n      etbTapped: (s, card, controller, h) => s.battlefield.filter(c => c.controller === controller && c.id !== card.id && h.isType(c, 'Land')).length > 3,"],
+  [CARDS, "Razorverge Thicket counts all lands", "  'Razorverge Thicket': {\n    complete: true,\n    static: {\n      etbTapped: (s, card, controller, h) => s.battlefield.filter(c => c.controller === controller && c.id !== card.id && h.isType(c, 'Land')).length > 2,", "  'Razorverge Thicket': {\n    complete: true,\n    static: {\n      etbTapped: (s, card, controller, h) => s.battlefield.filter(c => c.id !== card.id && h.isType(c, 'Land')).length > 2,"],
+  [CARDS, "Gavony counters on all creatures", "for (const c of fx.creatures().filter(x => x.controller === ctx.controller)) fx.addCounter(c.id, '+1/+1', 1); },", "for (const c of fx.creatures()) fx.addCounter(c.id, '+1/+1', 1); },"],
+  [CARDS, "Gavony without {T}", "kind: 'activated', cost: '{2}{G}{W}', tap: true,", "kind: 'activated', cost: '{2}{G}{W}',"],
 ];
 
 // Crash safety: originals are backed up to disk before anything is mutated. If a previous
